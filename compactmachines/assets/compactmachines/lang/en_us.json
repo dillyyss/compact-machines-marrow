@@ -1,0 +1,11 @@
+{
+  "itemGroup.compactmachines.main": "Compact Machines",
+  "messages.compactmachines.solid_wall": "Warning! Unbreakable for non-creative players!",
+  "block.compactmachines.wall": "Compact Machine Wall",
+  "item.compactmachines.wall": "Compact Machine Wall",
+  "block.compactmachines.solid_wall": "Solid Compact Machine Wall",
+  "item.compactmachines.solid_wall": "Solid Compact Machine Wall",
+  "item.compactmachines.personal_shrinking_device": "Personal Shrinking Device",
+  "item.compactmachines.shrinking_module": "Atom Shrinking Module",
+  "item.compactmachines.enlarging_module": "Atom Enlarging Module"
+}

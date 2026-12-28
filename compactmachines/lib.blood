@@ -1,0 +1,110 @@
+namespace compactmachines
+
+// See RoomDimensions, RoomTemplatesGenerator and ServerNewRoomBuilder.
+@derive(Copy)
+pub struct Size {
+    pub width: i32
+    pub depth: i32
+    pub height: i32
+}
+pub fn dimensions(w: i32,d: i32,h: i32) -> Option<Size> {
+    if w < 3i32 || d < 3i32 || h < 3i32 || w > 255i32 || d > 255i32 || h > 255i32 { return .None }
+    .Some(Size { width:w,depth:d,height:h })
+}
+pub fn scalar_size(side: i32) -> Option<Size> {
+    if side > 45i32 { return .None }
+    dimensions(side,side,side)
+}
+pub fn template_size(name: str) -> Option<Size> {
+    if name == "farming" { return dimensions(21i32,21i32,11i32) }
+    let names: [str;7] = ["tiny","small","normal","large","giant","colossal","soaryn"]
+    let sides: [i32;7] = [3i32,5i32,7i32,9i32,11i32,13i32,45i32]
+    for i in 0u64..7u64 {
+        if names[i] == name { return scalar_size(sides[i]) }
+    }
+    .None
+}
+
+// MathUtil.getRegionPositionByIndex. Find the smallest enclosing odd square
+// with integer arithmetic so the final ring never overflows a signed int.
+pub fn region_offset(index: u32) -> Option<(i32,i32)> {
+    if index > 2147483646u32 { return .None }
+    if index == 0u32 { return .Some((0i32,0i32)) }
+    let lo = 1i64
+    let hi = 23170i64
+    let n = index.to_i64()
+    while lo < hi {
+        let mid = (hi+lo)/2i64
+        let side = mid*2i64+1i64
+        if side*side > n { hi = mid } else { lo = mid+1i64 }
+    }
+    let edge = lo*2i64
+    let pos = (n-(edge-1i64)*(edge-1i64)+lo)%(edge*4i64)
+    let x = 0i64
+    let z = 0i64
+    if pos < edge { x = pos }
+    else if pos < edge*2i64 { x = edge; z = pos-edge }
+    else if pos <= edge*3i64 { x = edge*3i64-pos; z = edge }
+    else { z = edge*4i64-pos }
+    .Some(((x-lo).to_i32(),(z-lo).to_i32()))
+}
+
+@derive(Copy)
+pub struct Room {
+    pub x: i32
+    pub z: i32
+    pub size: Size
+    pub grass: bool
+}
+pub fn layout(index: u32,name: str) -> Option<Room> {
+    let .Some(s) = template_size(name) else { return .None }
+    let .Some((rx,rz)) = region_offset(index) else { return .None }
+    .Some(Room { x:rx*1024i32+8i32,z:rz*1024i32+8i32,size:s,grass:name=="farming" })
+}
+// Outside, interior, solid wall, or the optional floor. Never replace interior blocks.
+pub enum Cell { Outside, Interior, Wall, Grass }
+pub fn cell(r: Room,x: i32,y: i32,z: i32) -> Cell {
+    let dx = r.size.width/2i32+1i32
+    let dz = r.size.depth/2i32+1i32
+    let top = r.size.height+1i32
+    if x < r.x-dx || x > r.x+dx || z < r.z-dz || z > r.z+dz || y < 0i32 || y > top { return .Outside }
+    if y == 0i32 || y == top || x == r.x-dx || x == r.x+dx || z == r.z-dz || z == r.z+dz { return .Wall }
+    if r.grass && y == 1i32 { return .Grass }
+    .Interior
+}
+pub fn spawn_point(r: Room) -> (f64,f64,f64) {
+    (r.x.to_f64()+0.5f64,2.0f64,r.z.to_f64()+0.5f64)
+}
+test "scalar and object dimensions have distinct decoder limits" {
+    assert scalar_size(2i32).is_none() && scalar_size(46i32).is_none()
+    assert dimensions(3i32,255i32,255i32).is_some()
+    assert dimensions(256i32,5i32,5i32).is_none()
+    assert template_size("unknown").is_none()
+}
+test "spiral starts north and traverses all corners before the next ring" {
+    let xs: [i32;10] = [0i32,0i32,1i32,1i32,1i32,0i32,-1i32,-1i32,-1i32,0i32]
+    let zs: [i32;10] = [0i32,-1i32,-1i32,0i32,1i32,1i32,1i32,0i32,-1i32,-2i32]
+    for i in 0u64..10u64 {
+        let .Some((x,z)) = region_offset(i.to_u32()) else { assert false; return }
+        assert x == xs[i] && z == zs[i]
+    }
+}
+test "tiny room has 98 wall blocks and 27 free interior positions" {
+    let .Some(r) = layout(0u32,"tiny") else { assert false; return }
+    let walls = 0i32
+    for x in 6i32..11i32 { for z in 6i32..11i32 { for y in 0i32..5i32 {
+        if cell(r,x,y,z) is .Wall { walls += 1i32 }
+    } } }
+    assert walls == 98i32 && cell(r,8i32,5i32,8i32) is .Outside
+    let (x,y,z) = spawn_point(r)
+    assert x == 8.5f64 && y == 2.0f64 && z == 8.5f64
+}
+test "farming floor stays inside the shell and Soaryn fits the 48 block level" {
+    let .Some(f) = layout(1u32,"farming") else { assert false; return }
+    assert f.z == -1016i32 && cell(f,8i32,1i32,f.z) is .Grass
+    assert cell(f,19i32,1i32,f.z) is .Wall
+    assert cell(f,8i32,2i32,f.z) is .Interior
+    let .Some(s) = layout(2u32,"soaryn") else { assert false; return }
+    assert cell(s,s.x,46i32,s.z) is .Wall
+    assert cell(s,s.x,47i32,s.z) is .Outside
+}

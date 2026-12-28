@@ -1,0 +1,4 @@
+build/
+*.clot
+marrow.lock
+.blood/

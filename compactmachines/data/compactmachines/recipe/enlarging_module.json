@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "BPB",
+    "BEB",
+    "BLB"
+  ],
+  "key": {
+    "B": "minecraft:stone_button",
+    "P": "minecraft:piston",
+    "E": "minecraft:ender_eye",
+    "L": "minecraft:light_weighted_pressure_plate"
+  },
+  "result": {
+    "id": "compactmachines:enlarging_module",
+    "count": 1
+  }
+}

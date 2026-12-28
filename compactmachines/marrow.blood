@@ -1,0 +1,11 @@
+Mod {
+    id: "compact-machines-marrow"
+    name: "Compact Machines (Unofficial Marrow Edition)"
+    version: "0.0.1"
+    sdk: "^0.3.20"
+    side: .Both
+    namespaces: ["compactmachines"]
+    mc: ["26.4.1"]
+    caps: [.WorldRead, .WorldWrite]
+    hooks: [.BlockBreak]
+}

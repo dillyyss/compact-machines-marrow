@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "pattern": [
+    "DDD",
+    "D D",
+    "DDD"
+  ],
+  "key": {
+    "D": "minecraft:polished_deepslate"
+  },
+  "result": {
+    "id": "compactmachines:wall",
+    "count": 8
+  }
+}

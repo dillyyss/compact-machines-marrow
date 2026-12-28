@@ -1,0 +1,67 @@
+namespace compactmachines
+
+priv fn basic_item(limit: u16) -> content.ItemDef {
+    content.ItemDef {
+        id_hash:0u64,name_off:0u32,name_len:0u32,max_stack:limit,durability:0u32,
+        rarity:content.RARITY_COMMON,category:content.ITEM_PLAIN,attack_dmg:0.0f32,
+        attack_speed:0.0f32,mining_speed:0.0f32,harvest_tier:0u8,enchantability:0u16,
+        armor_slot:content.ARMOR_NONE,armor_pts:0.0f32,toughness:0.0f32,
+        knockback_res:0.0f32,energy_cap:0u64,nutrition:0u16,saturation:0.0f32,
+        flags:0u32,block_id:0u32,model_id:0u32,tab_id:content.CREATIVE_TAB_UNASSIGNED
+    }
+}
+
+pub fn register_content(mut builder: content.ContentPackBuilder) {
+    let ns = "compactmachines"
+    let tab = content.CreativeTabDef {
+        id_hash:0u64,name_off:0u32,name_len:0u32,title_off:0u32,title_len:0u32,
+        icon_item_id:content.CREATIVE_TAB_ICON_NONE,sort_order:0u16,flags:0u16
+    }
+    content.ContentPackBuilder.add_creative_tab(mut builder,ns,"main","itemGroup.compactmachines.main",tab)
+    let walls: [str;2] = ["wall","solid_wall"]
+    for i in 0u64..2u64 {
+        let solid = i == 1u64
+        let block = content.BlockDef {
+            id_hash:0u64,name_off:0u32,name_len:0u32,
+            hardness:if solid { -1.0f32 } else { 3.0f32 },
+            blast_res:if solid { 3600000.8f32 } else { 128.0f32 },
+            light_level:if solid { 15u8 } else { 0u8 },
+            min_tool_tier:if solid { 0u8 } else { content.TOOL_TIER_IRON },
+            tool_kind_mask:if solid { 0u16 } else { content.TOOL_PICKAXE },
+            render_layer:content.RENDER_SOLID,
+            flags:content.BLK_OPAQUE | (if solid { content.BLK_EXPLOSION_IMMUNE } else { content.BLK_REQUIRES_TOOL | content.BLK_DROPS_SELF }),
+            state_bits:0u16,model_id:0u32,loot_table_id:0u32,map_color:0u32
+        }
+        content.ContentPackBuilder.add_block(mut builder,ns,walls[i],block)
+        if solid { let _ = content.ContentPackBuilder.set_block_sound(mut builder,ns,walls[i],.Metal) }
+        let item = basic_item(64u16)
+        item.category = content.ITEM_BLOCK_ITEM
+        if content.id_hash(ns,walls[i]) > content.id_hash(ns,walls[1u64-i]) { item.block_id = 1u32 }
+        content.ContentPackBuilder.add_item_in_tab(mut builder,ns,walls[i],item,ns,"main")
+    }
+    content.ContentPackBuilder.add_item_in_tab(mut builder,ns,"shrinking_module",basic_item(64u16),ns,"main")
+    content.ContentPackBuilder.add_item_in_tab(mut builder,ns,"enlarging_module",basic_item(64u16),ns,"main")
+    content.ContentPackBuilder.add_item_in_tab(mut builder,ns,"personal_shrinking_device",basic_item(1u16),ns,"main")
+    content.ContentPackBuilder.add_dimension(mut builder,ns,"compact_world",content.DimensionDef {
+        id_hash:0u64,name_off:0u32,name_len:0u32,min_y:0i32,height:48u32,
+        coord_scale:1.0f64,fixed_time:18000i64,flags:content.DIM_HAS_SKYLIGHT
+    })
+}
+
+priv fn may_break_solid(mode: u8,flags: u32) -> bool {
+    mode == marrow.GAME_MODE_CREATIVE && (flags & marrow.PLAYER_FLAG_SNEAKING) != 0u32
+}
+pub fn on_block_break() -> bool needs { marrow.Core, marrow.WorldRead } {
+    let ev = marrow.Core.event_context()
+    if ev.block_hash != content.id_hash("compactmachines","solid_wall") { return false }
+    if marrow.WorldRead.player_vitals(ev.player_id) is .Some(player) {
+        if may_break_solid(player.game_mode,player.flags) { return false }
+    }
+    marrow.Core.cancel_event()
+    true
+}
+test "solid wall removal requires a sneaking creative player" {
+    assert !may_break_solid(marrow.GAME_MODE_SURVIVAL,marrow.PLAYER_FLAG_SNEAKING)
+    assert !may_break_solid(marrow.GAME_MODE_CREATIVE,0u32)
+    assert may_break_solid(marrow.GAME_MODE_CREATIVE,marrow.PLAYER_FLAG_SNEAKING)
+}
