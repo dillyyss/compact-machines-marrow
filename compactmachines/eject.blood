@@ -1,0 +1,54 @@
+namespace compactmachines
+
+// Matches CompactDimensionTransitions.to: no residual motion after teleport.
+priv fn transition(player: u32,d: Destination) -> bool needs { marrow.WorldWrite } {
+    if !marrow.WorldWrite.player_teleport(player,d.dim,d.pos,d.yaw,d.pitch) { return false }
+    let _ = marrow.WorldWrite.entity_set_velocity(marrow.player_entity(player),0.0f32,0.0f32,0.0f32)
+    true
+}
+
+priv fn spawn_block(player: u32) -> Option<Casing> needs { marrow.WorldRead } {
+    if marrow.WorldRead.player_respawn(player) is .Some(r) {
+        return .Some(Casing { dim:r.dim,x:r.x,y:r.y,z:r.z })
+    }
+    let .Some(w) = marrow.WorldRead.world_spawn() else { return .None }
+    .Some(Casing { dim:w.dim,x:w.x,y:w.y,z:w.z })
+}
+priv fn queue_eject(player: u32) -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if player == 0u32 { return false }
+    let .Some((hi,lo)) = marrow.WorldRead.player_uuid(player) else { return false }
+    let .Some(p) = spawn_block(player) else { return false }
+    let t = Trip { player:player,hi:hi,lo:lo,p:p,code:0u64,dim:p.dim,age:0u32,layer:0i32,phase:0u8,source:0i32,by_command:false,eject:true,leaving:true }
+    t.source = marrow.WorldRead.player_dim(player)
+    schedule(t,p.x,p.z,0u8)
+}
+priv fn tick_eject(t: Trip) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let .Some(v) = marrow.WorldRead.player_vitals(t.player) else { return false }
+    if !(v.health > 0.0f32) || (v.flags & marrow.PLAYER_FLAG_DEAD) != 0u32 { return false }
+    if marrow.WorldRead.player_dim(t.player) != t.source { return false }
+    let .Some(p) = spawn_block(t.player) else { return false }
+    if p.dim != t.dim || p.x != t.p.x || p.y != t.p.y || p.z != t.p.z { return false }
+    let d = Destination { dim:p.dim,pos:marrow.Vec3d { x:p.x.to_f64()+0.5f64,y:p.y.to_f64(),z:p.z.to_f64()+0.5f64 },yaw:0.0f32,pitch:0.0f32 }
+    if !marrow.WorldRead.is_loaded(p.dim,p.x >> 4i32,p.z >> 4i32) { return true }
+    // A stored bed or anchor occupies the respawn block itself. Never place
+    // the player inside a solid replacement or blindly offset the destination.
+    if !clear_pose(d) { return false }
+    if transition(t.player,d) { invalidate_returns(t.hi,t.lo) }
+    false
+}
+priv fn eject_request(sender: u32,level: u8,line: str) -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    if line == "compactmachines eject" || line == "/compactmachines eject" { return queue_eject(sender) }
+    if level < 2u8 || level > 4u8 { return false }
+    if !line.starts_with("compactmachines eject ") && !line.starts_with("/compactmachines eject ") { return false }
+    let targets = [marrow.player_entity(0u32);1]
+    if marrow.WorldRead.command_arg_entities("player",mut targets) != 1i64 { return false }
+    let .Some(id) = marrow.entity_network_id(targets[0]) else { return false }
+    if !compact_level(marrow.WorldRead.player_dim(id)) { return false }
+    queue_eject(id)
+}
+pub fn on_command_exec() -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let ev = marrow.current_command_event()
+    if !eject_request(ev.sender_id,ev.perm_level,ev.text.trim()) && !teleport_request(ev.sender_id,ev.perm_level,ev.text.trim()) { return false }
+    marrow.Core.cancel_event()
+    true
+}

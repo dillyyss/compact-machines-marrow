@@ -20,13 +20,18 @@ Use a disposable world. Obtain a casing with `/give @s compactmachines:machine` 
 3. Inside, Shift-use the device in air to set a personal spawn. Use it normally in air to return. Re-enter and check the spawn.
 4. Outside, Shift-use an empty main hand on the casing. Move the returned paper into a second casing and verify that the same room opens.
 
-Keep an operator available for recovery. An obstructed return point, lost device or missing history can strand a player. Automatic emergency recovery is still pending.
+## Recovery and operator commands
+
+- Use `/compactmachines eject` without a device to return to your personal respawn block, or world spawn when no personal respawn exists. A successful eject clears nested return history and preserves custom room spawns. Missing device-return history also triggers this path.
+- Operators with permission level 2 or higher can use `/compactmachines eject <player>` for a player in the compact dimension, or `/compactmachines tp [player] <room-code>` to enter a completed room.
+- Before live testing, keep an operator available with vanilla teleport access. Ejection requires clear air at the stored position. A bed, anchor or other obstruction may prevent recovery.
+- The compact void allows creative players by default. Survival, adventure and spectator players are ejected by default. The four boolean rules in the compactmachines namespace are `allow_creative_oob`, `allow_survival_oob`, `allow_spectator_oob` and `damage_oob`. Damage is off by default.
 
 See [the implementation audit](PARITY.md) for verification and remaining work.
 
 ## Build on Windows
 
-Use Marrow 0.3.20 and Blood 0.0.25 on PATH. Set MARROW_SDK to the unpacked SDK directory and run `./Build.ps1` in PowerShell. The script runs tests, checks hook wiring and assets, compiles for Minecraft 26.4.1 and inspects `build/compact-machines.clot`.
+Use Marrow 0.3.22 and Blood 0.0.25 on PATH. Set MARROW_SDK to the unpacked SDK directory and run `./Build.ps1` in PowerShell. The script runs tests, checks hook wiring and assets, compiles for Minecraft 26.4.1 and inspects `build/compact-machines.clot`.
 
 ## License
 

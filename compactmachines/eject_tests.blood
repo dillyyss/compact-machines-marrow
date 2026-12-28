@@ -1,0 +1,109 @@
+namespace compactmachines
+
+test "eject needs no device, clears nested history and preserves personal room spawns" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    let _ = marrow.sim_add_player(sim,1u32,7i32,marrow.Vec3d { x:8.5f64,y:2.0f64,z:8.5f64 })
+    let v = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    marrow.sim_set_player_vitals(sim,1u32,.Some(v))
+    assert marrow.sim_set_dimension_name(sim,7i32,"compactmachines:compact_world")
+    assert marrow.sim_set_dimension_name(sim,0i32,"minecraft:overworld")
+    marrow.sim_set_world_spawn(sim,marrow.WorldSpawn { dim:0i32,x:-2i32,y:70i32,z:3i32,yaw:90.0f32,pitch:0.0f32 })
+    provide { marrow.SimHost(sim) } {
+        let .Some((hi,lo)) = marrow.WorldRead.player_uuid(1u32) else { assert false; return }
+        let .Some(d) = current_pose(1u32) else { assert false; return }
+        assert remember(point_header(hi,lo,1u64,false),d)
+        assert remember(point_header(hi,lo,2u64,false),d)
+        assert remember(point_header(hi,lo,2u64,true),d)
+        assert remember(point_header(hi,lo+1u64,1u64,false),d)
+        assert !eject_request(0u32,4u8,"compactmachines eject")
+        assert !eject_request(1u32,1u8,"compactmachines eject Alex")
+        let .Some(p) = spawn_block(1u32) else { assert false; return }
+        let t = Trip { player:1u32,hi:hi,lo:lo,p:p,code:0u64,dim:p.dim,age:1u32,layer:0i32,phase:0u8,source:7i32,by_command:false,eject:true,leaving:true }
+        // SimHost treats a ticket as loaded immediately, so probe the wait path before scheduling.
+        assert tick_eject(t)
+        assert eject_request(1u32,0u8,"/compactmachines eject")
+        assert marrow.WorldRead.player_dim(1u32) == 7i32
+        assert recall(point_header(hi,lo,1u64,false)).is_some()
+    }
+    marrow.sim_set_chunk_loaded(sim,0i32,-1i32,0i32,true)
+    provide { marrow.SimHost(sim) } {
+        let _ = on_server_tick()
+        let .Some((hi,lo)) = marrow.WorldRead.player_uuid(1u32) else { assert false; return }
+        let .Some(d) = current_pose(1u32) else { assert false; return }
+        assert d.dim == 0i32 && d.pos.x == -1.5f64 && d.pos.y == 70.0f64 && d.pos.z == 3.5f64
+        assert d.yaw == 0.0f32 && d.pitch == 0.0f32
+        assert recall(point_header(hi,lo,1u64,false)).is_none()
+        assert recall(point_header(hi,lo,2u64,false)).is_none()
+        assert recall(point_header(hi,lo,2u64,true)).is_some()
+        assert recall(point_header(hi,lo+1u64,1u64,false)).is_some()
+    }
+}
+test "operator selector respects permissions and refuses an obstructed personal respawn" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    let _ = marrow.sim_add_player(sim,1u32,7i32,marrow.Vec3d { x:8.5f64,y:2.0f64,z:8.5f64 })
+    let v = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    marrow.sim_set_player_vitals(sim,1u32,.Some(v))
+    assert marrow.sim_set_dimension_name(sim,7i32,"compactmachines:compact_world")
+    marrow.sim_set_world_spawn(sim,marrow.WorldSpawn { dim:0i32,x:0i32,y:70i32,z:0i32,yaw:0.0f32,pitch:0.0f32 })
+    marrow.sim_set_player_respawn(sim,1u32,marrow.PlayerRespawn { dim:0i32,x:3i32,y:64i32,z:1i32,yaw:0.0f32,pitch:0.0f32,forced:true })
+    marrow.sim_set_chunk_loaded(sim,0i32,0i32,0i32,true)
+    marrow.sim_set_command_arg_entities(sim,"player",[marrow.player_entity(1u32)])
+    provide { marrow.SimHost(sim) } {
+        marrow.WorldWrite.set_block(0i32,3i32,65i32,1i32,99u32)
+        assert !eject_request(0u32,1u8,"compactmachines eject @p")
+        assert eject_request(0u32,2u8,"compactmachines eject @p")
+        let _ = on_server_tick()
+        assert marrow.WorldRead.player_dim(1u32) == 7i32
+        marrow.WorldWrite.set_block(0i32,3i32,65i32,1i32,0u32)
+        assert eject_request(0u32,2u8,"compactmachines eject @p")
+        let _ = on_server_tick()
+        let .Some(d) = current_pose(1u32) else { assert false; return }
+        assert d.dim == 0i32 && d.pos.x == 3.5f64 && d.pos.y == 64.0f64
+        assert !eject_request(0u32,2u8,"compactmachines eject @p")
+    }
+}
+test "void checks actual overlap, registered game rules and spectator recovery" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    let _ = marrow.sim_add_player(sim,1u32,7i32,marrow.Vec3d { x:8.5f64,y:2.0f64,z:8.5f64 })
+    let v = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    v.game_mode = marrow.GAME_MODE_CREATIVE
+    marrow.sim_set_player_vitals(sim,1u32,.Some(v))
+    assert marrow.sim_set_dimension_name(sim,7i32,"compactmachines:compact_world")
+    marrow.sim_set_world_spawn(sim,marrow.WorldSpawn { dim:0i32,x:0i32,y:70i32,z:0i32,yaw:0.0f32,pitch:0.0f32 })
+    marrow.sim_set_chunk_loaded(sim,0i32,0i32,0i32,true)
+    marrow.sim_set_chunk_loaded(sim,7i32,0i32,0i32,true)
+    marrow.sim_register_block_state(sim,103u32,"compactmachines:machine_void_air",true,0u32,-1.0f32,[])
+    provide { marrow.SimHost(sim) } {
+        assert void_allowed(7i32,marrow.GAME_MODE_CREATIVE)
+        assert !void_allowed(7i32,marrow.GAME_MODE_SURVIVAL)
+        assert !void_allowed(7i32,marrow.GAME_MODE_ADVENTURE)
+        assert !void_allowed(7i32,marrow.GAME_MODE_SPECTATOR)
+        let lo = marrow.Vec3d { x:8.0f64,y:2.0f64,z:8.0f64 }
+        let hi = marrow.Vec3d { x:9.0f64,y:4.0f64,z:9.0f64 }
+        marrow.WorldWrite.set_block(7i32,9i32,3i32,8i32,103u32)
+        assert !touches_void(7i32,lo,hi,103u32)
+        marrow.WorldWrite.set_block(7i32,8i32,3i32,8i32,103u32)
+        assert touches_void(7i32,lo,hi,103u32)
+        let _ = on_server_tick()
+        assert marrow.WorldRead.player_dim(1u32) == 7i32
+    }
+    v.game_mode = marrow.GAME_MODE_SPECTATOR
+    marrow.sim_set_player_vitals(sim,1u32,.Some(v))
+    let rule = content.id_hash("compactmachines","allow_spectator_oob")
+    marrow.sim_set_game_rule_bool(sim,7i32,rule,.Some(true))
+    provide { marrow.SimHost(sim) } {
+        let _ = on_server_tick()
+        assert marrow.WorldRead.player_dim(1u32) == 7i32
+    }
+    marrow.sim_set_game_rule_bool(sim,7i32,rule,.Some(false))
+    provide { marrow.SimHost(sim) } {
+        let _ = on_server_tick()
+        assert marrow.WorldRead.player_dim(1u32) == 0i32
+    }
+}

@@ -1,0 +1,76 @@
+namespace compactmachines
+
+priv fn teleport_request(sender: u32,level: u8,line: str) -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    if level < 2u8 || level > 4u8 { return false }
+    let raw: [u8] = line
+    let prefix: [u8] = "compactmachines tp "
+    let start = if line.starts_with("/") { 1u64 } else { 0u64 }
+    let first = start+prefix.len()
+    if raw.len() < first+14u64 || !std.bytes.eq(raw[start..first],prefix) { return false }
+    let end = raw.len()
+    let quote = raw[end-1u64]
+    let quoted = quote == 34u8 || quote == 39u8
+    if quoted { end -= 1u64 }
+    let offset = end-14u64
+    if quoted {
+        if offset <= first || raw[offset-1u64] != quote { return false }
+        offset -= 1u64
+    }
+    if offset > first && raw[offset-1u64] != 32u8 { return false }
+    let .Some(code) = parse_label(raw[end-14u64..end]) else { return false }
+    let player = sender
+    while offset > first && raw[offset-1u64] == 32u8 { offset -= 1u64 }
+    if offset > first {
+        let targets = [marrow.player_entity(0u32);1]
+        if marrow.WorldRead.command_arg_entities("player",mut targets) != 1i64 { return false }
+        let .Some(id) = marrow.entity_network_id(targets[0]) else { return false }
+        player = id
+    }
+    if player == 0u32 { return false }
+    let .Some(rec) = lookup_room(code) else {
+        let .Some(label) = room_label(code) else { return false }
+        let msg = "{\"translate\":\"rooms.errors.compactmachines.room_not_found\",\"with\":[\"${label}\"],\"color\":\"red\"}"
+        let _ = marrow.WorldWrite.send_player_message(sender,marrow.MSG_KIND_SYSTEM | marrow.MSG_FLAG_JSON,msg)
+        return true
+    }
+    if !rec.ready { return false }
+    let .Some(dim) = compact_id() else { return false }
+    let .Some((hi,lo)) = marrow.WorldRead.player_uuid(player) else { return false }
+    let .Some(origin) = current_pose(player) else { return false }
+    let .Some(r) = layout(rec.index,template_name(rec.template)) else { return false }
+    let p = Casing { dim:dim,x:r.x,y:2i32,z:r.z }
+    let t = Trip { player:player,hi:hi,lo:lo,p:p,code:code,dim:dim,age:0u32,layer:0i32,phase:0u8,source:origin.dim,by_command:true,eject:false,leaving:false }
+    schedule(t,r.x,r.z,1u8)
+}
+
+test "operator teleport checks permission and readiness and saves a zero-rotation return" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    let _ = marrow.sim_add_player(sim,1u32,0i32,marrow.Vec3d { x:2.5f64,y:70.0f64,z:5.5f64 })
+    let v = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    marrow.sim_set_player_vitals(sim,1u32,.Some(v))
+    assert marrow.sim_set_dimension_name(sim,0i32,"minecraft:overworld")
+    assert marrow.sim_set_dimension_name(sim,7i32,"compactmachines:compact_world")
+    marrow.sim_set_chunk_loaded(sim,0i32,0i32,0i32,true)
+    marrow.sim_set_chunk_loaded(sim,7i32,0i32,0i32,true)
+    marrow.sim_set_command_arg_entities(sim,"player",[marrow.player_entity(1u32)])
+    provide { marrow.SimHost(sim) } {
+        let .Some(rec) = reserve_room("tiny",77u64,66u64,22u64) else { assert false; return }
+        let .Some(label) = room_label(rec.code) else { assert false; return }
+        let line = "/compactmachines tp @p \"${label}\""
+        assert !teleport_request(0u32,4u8,line)
+        rec.ready = true
+        assert marrow.Save.save_blob(index_key(rec.index),record_bytes(rec))
+        assert !teleport_request(1u32,1u8,"compactmachines tp ${label}")
+        assert !teleport_request(0u32,1u8,line)
+        assert !teleport_request(0u32,4u8,"compactmachines tp ${label}")
+        assert marrow.WorldWrite.player_teleport(1u32,0i32,marrow.Vec3d { x:2.5f64,y:70.0f64,z:5.5f64 },34.0f32,25.0f32)
+        assert teleport_request(0u32,2u8,line)
+        let _ = on_server_tick()
+        assert marrow.WorldRead.player_dim(1u32) == 7i32
+        let .Some((hi,lo)) = marrow.WorldRead.player_uuid(1u32) else { assert false; return }
+        let .Some(back) = recall(point_header(hi,lo,rec.code,false)) else { assert false; return }
+        assert back.dim == 0i32 && back.pos.x == 2.5f64 && back.yaw == 0.0f32 && back.pitch == 0.0f32
+    }
+}

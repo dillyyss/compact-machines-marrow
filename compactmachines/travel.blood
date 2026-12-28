@@ -63,11 +63,14 @@ priv struct Trip {
     age: u32
     layer: i32
     phase: u8
+    source: i32
+    by_command: bool
+    eject: bool
     leaving: bool
 }
 priv struct Trips { slots: [Trip;8] }
 priv fn empty_trips() -> Trips {
-    let idle = Trip { player:0u32,hi:0u64,lo:0u64,p:Casing { dim:0i32,x:0i32,y:0i32,z:0i32 },code:0u64,dim:0i32,age:0u32,layer:0i32,phase:0u8,leaving:false }
+    let idle = Trip { player:0u32,hi:0u64,lo:0u64,p:Casing { dim:0i32,x:0i32,y:0i32,z:0i32 },code:0u64,dim:0i32,age:0u32,layer:0i32,phase:0u8,source:0i32,by_command:false,eject:false,leaving:false }
     Trips { slots:[idle;8] }
 }
 priv fn schedule(t: Trip,x: i32,z: i32,radius: u8) -> bool needs { marrow.Core, marrow.WorldWrite } {
@@ -76,7 +79,12 @@ priv fn schedule(t: Trip,x: i32,z: i32,radius: u8) -> bool needs { marrow.Core, 
     let free = 8u64
     for i in 0u64..8u64 {
         let old = lease.value.slots[i]
-        if old.player == t.player || (old.player != 0u32 && old.code == t.code) { return false }
+        if old.player == t.player {
+            if !t.eject || old.eject { return false }
+            free = i
+            break
+        }
+        if !t.eject && !old.eject && old.player != 0u32 && old.code == t.code { return false }
         if old.player == 0u32 { free = i }
     }
     if free == 8u64 { return false }
@@ -86,9 +94,10 @@ priv fn schedule(t: Trip,x: i32,z: i32,radius: u8) -> bool needs { marrow.Core, 
 }
 priv fn tick_trip(mut t: Trip) -> bool needs { marrow.Save, marrow.WorldRead, marrow.WorldWrite } {
     t.age = t.age+1u32
-    if t.age > 220u32 || !device_held(t.player) { return false }
+    if t.age > 220u32 || (!t.eject && !t.by_command && !device_held(t.player)) { return false }
     let .Some((hi,lo)) = marrow.WorldRead.player_uuid(t.player) else { return false }
     if hi != t.hi || lo != t.lo { return false }
+    if t.eject { return tick_eject(t) }
     let .Some(origin) = current_pose(t.player) else { return false }
     let key = point_header(hi,lo,t.code,false)
     if t.leaving {
@@ -97,8 +106,16 @@ priv fn tick_trip(mut t: Trip) -> bool needs { marrow.Save, marrow.WorldRead, ma
         let .Some(d) = recall(key) else { return false }
         if here.code != t.code || d.dim != t.dim { return false }
         if !clear_pose(d) { return true }
-        let _ = marrow.WorldWrite.player_teleport(t.player,d.dim,d.pos,d.yaw,d.pitch)
+        let _ = transition(t.player,d)
         return false
+    }
+    if t.by_command {
+        if origin.dim != t.source || !compact_level(t.dim) { return false }
+        let .Some(ready) = lookup_room(t.code) else { return false }
+        if !ready.ready { return false }
+        origin.yaw = 0.0f32
+        origin.pitch = 0.0f32
+        return enter_ready(t,ready,origin)
     }
     if !accessible(t.player,t.p) || !compact_level(t.dim) { return false }
     let .Bound(rec) = socket(t.p) else { return false }
@@ -110,6 +127,12 @@ priv fn tick_trip(mut t: Trip) -> bool needs { marrow.Save, marrow.WorldRead, ma
         t.phase = job.phase
         return !(result is .Invalid) && !(result is .Conflict)
     }
+    enter_ready(t,rec,origin)
+}
+priv fn enter_ready(t: Trip,rec: Reservation,origin: Destination) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let hi = t.hi
+    let lo = t.lo
+    let key = point_header(hi,lo,t.code,false)
     let .Some(r) = layout(rec.index,template_name(rec.template)) else { return false }
     let (x,y,z) = spawn_point(r)
     let target = Destination { dim:t.dim,pos:marrow.Vec3d { x:x,y:y,z:z },yaw:0.0f32,pitch:0.0f32 }
@@ -118,10 +141,11 @@ priv fn tick_trip(mut t: Trip) -> bool needs { marrow.Save, marrow.WorldRead, ma
     if target.dim != t.dim || dest.code != t.code { return false }
     if !clear_pose(target) { return true }
     if !clear_pose(origin) || !remember(key,origin) { return false }
-    let _ = marrow.WorldWrite.player_teleport(t.player,t.dim,target.pos,target.yaw,target.pitch)
+    let _ = transition(t.player,target)
     false
 }
 pub fn on_server_tick() -> u64 needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    void_tick()
     let .Some(lease) = marrow.state_claim_server<Trips>(|| empty_trips()) else { return 0u64 }
     defer marrow.state_release<Trips>(move lease)
     for i in 0u64..8u64 {
@@ -149,7 +173,7 @@ pub fn on_block_interact() -> bool needs { marrow.Core, marrow.WorldRead, marrow
     let .Some(dim) = compact_id() else { return false }
     let .Some(rec) = bind_core(p,hi,lo) else { return false }
     let .Some(r) = layout(rec.index,template_name(rec.template)) else { return false }
-    let t = Trip { player:ev.player_id,hi:hi,lo:lo,p:p,code:rec.code,dim:dim,age:0u32,layer:0i32,phase:0u8,leaving:false }
+    let t = Trip { player:ev.player_id,hi:hi,lo:lo,p:p,code:rec.code,dim:dim,age:0u32,layer:0i32,phase:0u8,source:0i32,by_command:false,eject:false,leaving:false }
     schedule(t,r.x,r.z,1u8)
 }
 pub fn on_item_action() -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
@@ -166,8 +190,8 @@ pub fn on_item_action() -> bool needs { marrow.Core, marrow.WorldRead, marrow.Wo
         confirm_spawn(ev.player_id)
         return true
     }
-    let .Some(back) = recall(point_header(hi,lo,rec.code,false)) else { return false }
+    let .Some(back) = recall(point_header(hi,lo,rec.code,false)) else { return queue_eject(ev.player_id) }
     let p = Casing { dim:back.dim,x:std.f64.floor(back.pos.x).to_i32(),y:std.f64.floor(back.pos.y).to_i32(),z:std.f64.floor(back.pos.z).to_i32() }
-    let t = Trip { player:ev.player_id,hi:hi,lo:lo,p:p,code:rec.code,dim:p.dim,age:0u32,layer:0i32,phase:0u8,leaving:true }
+    let t = Trip { player:ev.player_id,hi:hi,lo:lo,p:p,code:rec.code,dim:p.dim,age:0u32,layer:0i32,phase:0u8,source:0i32,by_command:false,eject:false,leaving:true }
     schedule(t,p.x,p.z,1u8)
 }

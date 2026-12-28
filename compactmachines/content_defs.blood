@@ -13,6 +13,10 @@ priv fn basic_item(limit: u16) -> content.ItemDef {
 
 pub fn register_content(mut builder: content.ContentPackBuilder) {
     let ns = "compactmachines"
+    content.ContentPackBuilder.add_game_rule_bool(mut builder,ns,"allow_creative_oob",content.GAME_RULE_CAT_PLAYER,true)
+    content.ContentPackBuilder.add_game_rule_bool(mut builder,ns,"allow_survival_oob",content.GAME_RULE_CAT_PLAYER,false)
+    content.ContentPackBuilder.add_game_rule_bool(mut builder,ns,"allow_spectator_oob",content.GAME_RULE_CAT_PLAYER,false)
+    content.ContentPackBuilder.add_game_rule_bool(mut builder,ns,"damage_oob",content.GAME_RULE_CAT_PLAYER,false)
     let tab = content.CreativeTabDef {
         id_hash:0u64,name_off:0u32,name_len:0u32,title_off:0u32,title_len:0u32,
         icon_item_id:content.CREATIVE_TAB_ICON_NONE,sort_order:0u16,flags:0u16

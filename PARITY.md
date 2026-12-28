@@ -4,7 +4,7 @@ The reference is [26.x/port at 27dcf388](https://github.com/CompactMods/CompactM
 
 | Source | Marrow status |
 | --- | --- |
-| RoomDimensions, RoomTemplatesGenerator | Scalar 3Ã¢â‚¬â€œ45 and object 3Ã¢â‚¬â€œ255 bounds, six classic sizes, Soaryn and Farming geometry. Template registry, color and arbitrary structures pending. |
+| RoomDimensions, RoomTemplatesGenerator | Scalar 3ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“45 and object 3ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“255 bounds, six classic sizes, Soaryn and Farming geometry. Template registry, color and arbitrary structures pending. |
 | MathUtil, ServerNewRoomBuilder, RoomBoundaries | Integer spiral, region spacing, bottom alignment and spawn implemented for built-in templates. |
 | Rooms, ProtectedWallBlock | Blocks, drop flag, tool tags, resistance, light and creative sneak check. Shift tooltip and push behavior implemented. Verify real break callbacks and tooltips. |
 | Shrinking, RecipeGenerator | Items, stack sizes and four base recipes. Recipe book unlock criteria and device configuration pending. |
@@ -13,11 +13,11 @@ The reference is [26.x/port at 27dcf388](https://github.com/CompactMods/CompactM
 | ServerRoomGenerator, RoomRegistry | Server routines reserve room codes, persist owner and index, scan before writing, generate in bounded slices and verify before marking ready. Pending jobs can be reconstructed from a known code. Server tick scheduling, casing linkage and bounded chunk tickets implemented. Live validation pending. |
 | CompactDimensionTransitions, player history | Entry, per-room return pose, spawn override and obstruction checks implemented. Nested travel, reconnect and death recovery need further work. |
 | Tunnels and upgrades | Transfer, chunk management, side configuration, redstone and upgrades pending. |
-| Client and supporting features | Room previews, menus, sounds, translations, commands, game rules, villagers and networking pending. |
+| Client and supporting features | Room previews, menus, sounds, translations, remaining commands and game rules, villagers and networking pending. |
 
 ## Verification
 
-Sixteen Blood checks passed. Additional coverage includes all eight core identities, casing persistence, dimension remapping, 81 spiral positions, obstructed travel and a simulated Tiny round trip with bound core relocation. They cover dimension decoding, spiral order, Tiny geometry, Farming and Soaryn bounds, protected wall permissions, unloaded chunks, conflicting blocks, void clearing, identifier formatting, owner checks, damaged records and resuming an interrupted generation job. The resume test reconstructs the job against simulated save data. It does not exercise an OS crash or real disk reload.
+Twenty Blood checks passed on Marrow 0.3.22 and Blood 0.0.25. Additional coverage includes all eight core identities, casing persistence, dimension remapping, 81 spiral positions, obstructed travel and a simulated Tiny round trip with bound core relocation. They cover dimension decoding, spiral order, Tiny geometry, Farming and Soaryn bounds, protected wall permissions, unloaded chunks, conflicting blocks, void clearing, identifier formatting, owner checks, damaged records and resuming an interrupted generation job. The resume test reconstructs the job against simulated save data. It does not exercise an OS crash or real disk reload.
 
 Strict wiring, asset references, release compilation and content inspection passed. Seven PNGs match the reference checkout byte for byte. No in-world testing has been performed.
 
@@ -34,3 +34,11 @@ Strict wiring, asset references, release compilation and content inspection pass
 - Access to bound rooms and core removal is currently owner-only. Normal mining of occupied casings is blocked pending portable drops. Explosion handling, stale position cleanup, copied cores and atomic inventory/save recovery remain open.
 - Up to eight pending trips run concurrently. A trip expires after 220 ticks. Changing the held device, losing access or leaving reach interrupts generation. Use the device again to resume.
 - Return checks require loaded air across the standing player volume. They do not evaluate floor support, hazards or emergency spawn fallback. The spawn confirmation uses the profile name without team formatting.
+
+## Recovery and command checkpoint
+
+- CMEjectSubcommand and ShrinkingHelper support self recovery without a device and permission level 2 targeted recovery. Target checks use the compact dimension in place of the upstream current-room attachment. UUID and origin dimension are rechecked before moving. A successful teleport invalidates prior return keys by generation. Save and teleport are separate host operations.
+- CMTeleportSubcommand uses the host player selector, requires permission level 2 and accepts completed rooms only. UsedTeleportCommand returns to the previous coordinates with zero rotation. Suggestions, exact error behavior and live Brigadier dispatch remain unverified or pending.
+- VoidAirBlock uses server tick checks for player bounding boxes overlapping loaded compact void cells. The four registered player rules mirror the upstream defaults. Verify the host preserves the custom air state and test optional damage and status effects in a disposable world. Tick sampling may miss transient contact.
+- SimHost covers no-device ejection, unloaded destination handling, obstructed respawn, selector permission checks, nested history invalidation, retained personal spawns, spectator recovery, boundary contact and operator room travel. A simulated ticket counts as loaded immediately. Live ticket latency, command routing, bed and anchor respawn behavior, velocity reset, and disconnect races still require in-world checks.
+- The SDK exposes the stored respawn block rather than a resolved stand-up position. Travel refuses obstructed blocks including occupied bed and anchor positions. Keep vanilla operator recovery available.

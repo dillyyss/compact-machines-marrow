@@ -1,0 +1,64 @@
+namespace compactmachines
+
+priv fn void_rule(dim: i32,path: str,fallback: bool) -> bool needs { marrow.WorldRead } {
+    let .Some(value) = marrow.WorldRead.game_rule_bool(dim,content.id_hash("compactmachines",path)) else { return fallback }
+    value
+}
+priv fn void_allowed(dim: i32,mode: u8) -> bool needs { marrow.WorldRead } {
+    if mode == marrow.GAME_MODE_CREATIVE { return void_rule(dim,"allow_creative_oob",true) }
+    if mode == marrow.GAME_MODE_SPECTATOR { return void_rule(dim,"allow_spectator_oob",false) }
+    void_rule(dim,"allow_survival_oob",false)
+}
+priv fn touches_void(dim: i32,lo: marrow.Vec3d,hi: marrow.Vec3d,state: u32) -> bool needs { marrow.WorldRead } {
+    if state == 0u32 || state == marrow.BLOCK_UNLOADED { return false }
+    if !(hi.x > lo.x && hi.y > lo.y && hi.z > lo.z && hi.x-lo.x <= 4.0f64 && hi.y-lo.y <= 8.0f64 && hi.z-lo.z <= 4.0f64) { return false }
+    if hi.y <= 0.0f64 || lo.y >= 48.0f64 || std.f64.abs(lo.x) > 30000000.0f64 || std.f64.abs(lo.z) > 30000000.0f64 { return false }
+    let x1 = std.f64.floor(hi.x-0.00001f64).to_i32()+1i32
+    let z1 = std.f64.floor(hi.z-0.00001f64).to_i32()+1i32
+    let y1 = std.f64.floor(hi.y-0.00001f64).to_i32()+1i32
+    for x in std.f64.floor(lo.x+0.00001f64).to_i32()..x1 {
+        for z in std.f64.floor(lo.z+0.00001f64).to_i32()..z1 {
+            if !marrow.WorldRead.is_loaded(dim,x >> 4i32,z >> 4i32) { continue }
+            for y in std.f64.floor(lo.y+0.00001f64).to_i32()..y1 {
+                if y >= 0i32 && y < 48i32 && marrow.WorldRead.get_block(dim,x,y,z) == state { return true }
+            }
+        }
+    }
+    false
+}
+priv fn void_damage(player: u32,health: f32) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let effects = [marrow.active_effect_empty();64]
+    let n = marrow.WorldRead.player_effects(player,mut effects)
+    let nausea = content.id_hash("minecraft","nausea")
+    let sick = false
+    for i in 0u64..n.to_u64() {
+        if effects[i].effect_hash == nausea { sick = true }
+    }
+    if !sick {
+        let ids = [nausea,content.id_hash("minecraft","slowness"),content.id_hash("minecraft","blindness")]
+        for i in 0u64..3u64 {
+            let _ = marrow.WorldWrite.player_effect(player.to_u64(),ids[i],100i32,0u8,false,true)
+        }
+    }
+    if health > 1.0f32 && std.f32.is_finite(health) {
+        let _ = marrow.WorldWrite.apply_damage(marrow.player_entity(player),content.id_hash("minecraft","out_of_world"),health-1.0f32,marrow.player_entity(0u32))
+    }
+}
+priv fn void_tick() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(dim) = compact_id() else { return }
+    let .Some(state) = marrow.WorldRead.block_state_id("compactmachines:machine_void_air") else { return }
+    let players = [0u32;1024]
+    let count = marrow.WorldRead.player_list(mut players)
+    for i in 0u64..count.to_u64() {
+        let id = players[i]
+        if id == 0u32 || marrow.WorldRead.player_dim(id) != dim { continue }
+        let .Some(info) = marrow.WorldRead.entity_get(marrow.player_entity(id)) else { continue }
+        if info.dim != dim || !touches_void(dim,info.bb_min,info.bb_max,state) { continue }
+        let .Some(v) = marrow.WorldRead.player_vitals(id) else { continue }
+        if !(v.health > 0.0f32) || (v.flags & marrow.PLAYER_FLAG_DEAD) != 0u32 { continue }
+        if (v.game_mode == marrow.GAME_MODE_SURVIVAL || v.game_mode == marrow.GAME_MODE_ADVENTURE) && void_rule(dim,"damage_oob",false) {
+            void_damage(id,v.health)
+        }
+        if !void_allowed(dim,v.game_mode) { let _ = queue_eject(id) }
+    }
+}

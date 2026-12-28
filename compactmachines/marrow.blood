@@ -2,10 +2,17 @@ Mod {
     id: "compact-machines-marrow"
     name: "Compact Machines (Unofficial Marrow Edition)"
     version: "0.0.1"
-    sdk: "^0.3.20"
+    sdk: "^0.3.22"
     side: .Both
     namespaces: ["compactmachines"]
     mc: ["26.4.1"]
     caps: [.WorldRead, .WorldWrite, .Hud, .Save]
-    hooks: [.BlockInteract, .ItemAction, .ServerTick, .BlockBreak, .ItemTooltip]
+    commands: [Command { name: "compactmachines", side: .Server, perm_level: 0, children: [
+        Literal { name: "tp", children: [
+            Arg { name: "room", kind: .String, executable: true },
+            Arg { name: "player", kind: .Player, children: [Arg { name: "room", kind: .String, executable: true }] }
+        ] },
+        Literal { name: "eject", executable: true, children: [Arg { name: "player", kind: .Player, executable: true }] }
+    ] }]
+    hooks: [.CommandExec, .BlockInteract, .ItemAction, .ServerTick, .BlockBreak, .ItemTooltip]
 }

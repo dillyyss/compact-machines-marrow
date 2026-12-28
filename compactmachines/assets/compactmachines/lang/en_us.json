@@ -14,5 +14,6 @@
   "block.compactmachines.machine_void_air": "Machine Void Air",
   "biome.compactmachines.machine": "Compact Machine",
   "dimension.compactmachines.compact_world": "Compact Machine",
-  "rooms.compactmachines.spawnpoint_set": "Room spawn for %s updated."
+  "rooms.compactmachines.spawnpoint_set": "Room spawn for %s updated.",
+  "rooms.errors.compactmachines.room_not_found": "Room [%s] could not be found."
 }
