@@ -1,0 +1,170 @@
+namespace compactmachines
+
+// Server-only records. Code words contain twelve five-bit symbols; hyphens are
+// display-only. A code identifies a room, never an authorization credential.
+priv const SYMBOLS: str = "0123456789ABDFGHJKLMNPQRSTVWXYZ"
+priv const NEXT_ROOM: u64 = 0x434D000000000001u64
+priv fn code_key(bits: u64) -> u64 { 0xA000000000000000u64 | bits }
+priv fn index_key(index: u32) -> u64 { 0x434D000100000000u64 | index.to_u64() }
+pub fn room_label(bits: u64) -> Option<str> {
+    if bits >> 60u64 != 0u64 { return .None }
+    let chars: [u8] = SYMBOLS
+    let text: [u8;14] = [0u8;14]
+    text[4] = 45u8
+    text[9] = 45u8
+    for i in 0u64..12u64 {
+        let symbol = (bits >> ((11u64-i)*5u64)) & 31u64
+        if symbol >= chars.len() { return .None }
+        text[i+i/4u64] = chars[symbol]
+    }
+    let label = std.text.from_utf8_slice(text) catch { _ => return .None }
+    .Some(label)
+}
+
+@derive(Copy)
+pub struct Reservation {
+    pub index: u32
+    pub code: u64
+    pub template: u8
+    pub hi: u64
+    pub lo: u64
+    pub ready: bool
+}
+priv fn record_bytes(rec: Reservation) -> [u8;40] {
+    let data: [u8;40] = [0u8;40]
+    data[0] = 1u8
+    data[1] = rec.template
+    data[2] = if rec.ready { 1u8 } else { 0u8 }
+    wire.put_u32_le(mut data,4u64,rec.index)
+    wire.put_u64_le(mut data,8u64,rec.code)
+    wire.put_u64_le(mut data,16u64,rec.hi)
+    wire.put_u64_le(mut data,24u64,rec.lo)
+    let digest = std.hash.xxh64(data[0u64..32u64],0u64)
+    wire.put_u64_le(mut data,32u64,digest)
+    data
+}
+priv fn read_record(index: u32) -> Option<Reservation> needs { marrow.Save } {
+    let data: [u8;40] = [0u8;40]
+    if marrow.Save.load_blob(index_key(index),mut data) != 40i64 { return .None }
+    if data[0] != 1u8 || data[1] >= 8u8 || data[2] > 1u8 || data[3] != 0u8 { return .None }
+    if wire.get_u32_le(data,4u64) != index || wire.get_u64_le(data,32u64) != std.hash.xxh64(data[0u64..32u64],0u64) { return .None }
+    let code = wire.get_u64_le(data,8u64)
+    if room_label(code).is_none() { return .None }
+    .Some(Reservation { index:index,code:code,template:data[1],hi:wire.get_u64_le(data,16u64),lo:wire.get_u64_le(data,24u64),ready:data[2] == 1u8 })
+}
+pub fn lookup_room(code: u64) -> Option<Reservation> needs { marrow.Save } {
+    if room_label(code).is_none() { return .None }
+    let ref_bytes: [u8;4] = [0u8;4]
+    if marrow.Save.load_blob(code_key(code),mut ref_bytes) != 4i64 { return .None }
+    let .Some(rec) = read_record(wire.get_u32_le(ref_bytes,0u64)) else { return .None }
+    if rec.code != code { return .None }
+    .Some(rec)
+}
+// Allocate only on the serialized server path. Advance the high-water mark
+// before advertising a code. A failed save may leave a gap, never a reused room.
+pub fn reserve_room(name: str,hi: u64,lo: u64,seed: u64) -> Option<Reservation> needs { marrow.Save } {
+    let .Some(id) = template_id(name) else { return .None }
+    if hi == 0u64 && lo == 0u64 { return .None }
+    let counter: [u8;8] = [0u8;8]
+    let n = marrow.Save.load_blob(NEXT_ROOM,mut counter)
+    let index = 0u32
+    if n == 8i64 {
+        index = wire.get_u32_le(counter,0u64)
+        if wire.get_u32_le(counter,4u64) != (index ^ 0xFFFFFFFFu32) { return .None }
+    } else if n != -1i64 { return .None }
+    if index >= 2147483647u32 { return .None }
+    let ref_bytes: [u8;4] = [0u8;4]
+    if marrow.Save.load_blob(index_key(index),mut ref_bytes) != -1i64 { return .None }
+    for attempt in 0u64..64u64 {
+        let bits = std.hash.xxh64(counter,seed ^ attempt) & 0x0FFFFFFFFFFFFFFFu64
+        if room_label(bits).is_none() { continue }
+        let exists = marrow.Save.load_blob(code_key(bits),mut ref_bytes)
+        if exists < -1i64 { return .None }
+        if exists != -1i64 { continue }
+        let rec = Reservation { index:index,code:bits,template:id,hi:hi,lo:lo,ready:false }
+        wire.put_u32_le(mut counter,0u64,index+1u32)
+        wire.put_u32_le(mut counter,4u64,(index+1u32) ^ 0xFFFFFFFFu32)
+        wire.put_u32_le(mut ref_bytes,0u64,index)
+        if !marrow.Save.save_blob(NEXT_ROOM,counter) { return .None }
+        if !marrow.Save.save_blob(index_key(index),record_bytes(rec)) { return .None }
+        if !marrow.Save.save_blob(code_key(bits),ref_bytes) { return .None }
+        return .Some(rec)
+    }
+    .None
+}
+
+// Reconstruct from saved identity on load. A pending build safely rescans
+// completed layers. A finished room must never be regenerated over player builds.
+pub fn resume_job(code: u64,hi: u64,lo: u64) -> Option<RoomJob> needs { marrow.Save } {
+    let .Some(rec) = lookup_room(code) else { return .None }
+    if rec.ready || rec.hi != hi || rec.lo != lo { return .None }
+    .Some(new_job(rec.index,template_name(rec.template)))
+}
+pub fn advance_reserved(mut job: RoomJob,code: u64,hi: u64,lo: u64,dim: i32) -> BuildStep needs { marrow.Save, marrow.WorldRead, marrow.WorldWrite } {
+    let .Some(rec) = lookup_room(code) else { return .Invalid }
+    if rec.hi != hi || rec.lo != lo || rec.index != job.index || template_name(rec.template) != job.template { return .Invalid }
+    if rec.ready { return .Ready }
+    let result = step_room(mut job,dim)
+    if result is .Ready {
+        rec.ready = true
+        if !marrow.Save.save_blob(index_key(rec.index),record_bytes(rec)) { return .Pending }
+        return .Ready
+    }
+    result
+}
+
+test "room codes use upstream alphabet and four-character groups" {
+    let .Some(label) = room_label(0u64) else { assert false; return }
+    assert label == "0000-0000-0000"
+    assert room_label(31u64).is_none()
+    assert room_label(1u64 << 60u64).is_none()
+}
+test "reservation recovery checks owner, corruption and monotonic allocation" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    provide { marrow.SimHost(sim) } {
+        assert reserve_room("missing",1u64,1u64,4u64).is_none()
+        let .Some(a) = reserve_room("tiny",1u64,2u64,4u64) else { assert false; return }
+        let .Some(b) = reserve_room("giant",3u64,4u64,4u64) else { assert false; return }
+        assert a.index == 0u32 && b.index == 1u32 && a.code != b.code
+        assert resume_job(a.code,3u64,4u64).is_none()
+        let .Some(j) = resume_job(a.code,1u64,2u64) else { assert false; return }
+        assert j.index == 0u32 && j.template == "tiny"
+        let bad = record_bytes(a)
+        bad[16] = 9u8
+        assert marrow.Save.save_blob(index_key(a.index),bad)
+        assert lookup_room(a.code).is_none() && lookup_room(b.code).is_some()
+        assert marrow.Save.save_blob(NEXT_ROOM,[0u8;8])
+        assert reserve_room("small",1u64,2u64,5u64).is_none()
+    }
+}
+
+test "a partial build resumes at the same address and a sealed room never regenerates" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    let dim = 42i32
+    assert marrow.sim_set_dimension_name(sim,dim,"compactmachines:compact_world")
+    marrow.sim_register_block_state(sim,101u32,"compactmachines:solid_wall",true,0u32,-1.0f32,[])
+    marrow.sim_register_block_state(sim,102u32,"minecraft:grass_block",true,0u32,0.6f32,[])
+    marrow.sim_register_block_state(sim,103u32,"compactmachines:machine_void_air",true,0u32,-1.0f32,[])
+    marrow.sim_set_chunk_loaded(sim,dim,0i32,0i32,true)
+    provide { marrow.SimHost(sim) } {
+        let .Some(rec) = reserve_room("tiny",5u64,8u64,10u64) else { assert false; return }
+        let .Some(job) = resume_job(rec.code,5u64,8u64) else { assert false; return }
+        assert advance_reserved(mut job,rec.code,5u64,9u64,dim) is .Invalid
+        for i in 0i32..7i32 {
+            assert advance_reserved(mut job,rec.code,5u64,8u64,dim) is .Pending
+        }
+        assert marrow.WorldRead.get_block(dim,8i32,0i32,8i32) == 101u32
+        assert marrow.WorldRead.get_block(dim,8i32,4i32,8i32) == 0u32
+        let .Some(retry) = resume_job(rec.code,5u64,8u64) else { assert false; return }
+        for i in 0i32..14i32 {
+            assert advance_reserved(mut retry,rec.code,5u64,8u64,dim) is .Pending
+        }
+        assert advance_reserved(mut retry,rec.code,5u64,8u64,dim) is .Ready
+        assert resume_job(rec.code,5u64,8u64).is_none()
+        marrow.WorldWrite.set_block(dim,8i32,1i32,8i32,77u32)
+        assert advance_reserved(mut job,rec.code,5u64,8u64,dim) is .Ready
+        assert marrow.WorldRead.get_block(dim,8i32,1i32,8i32) == 77u32
+    }
+}

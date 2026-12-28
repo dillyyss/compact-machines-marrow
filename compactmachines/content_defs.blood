@@ -18,7 +18,7 @@ pub fn register_content(mut builder: content.ContentPackBuilder) {
         icon_item_id:content.CREATIVE_TAB_ICON_NONE,sort_order:0u16,flags:0u16
     }
     content.ContentPackBuilder.add_creative_tab(mut builder,ns,"main","itemGroup.compactmachines.main",tab)
-    let walls: [str;2] = ["wall","solid_wall"]
+    let paths: [str;4] = ["wall","solid_wall","machine_void_air","machine"]
     for i in 0u64..2u64 {
         let solid = i == 1u64
         let block = content.BlockDef {
@@ -32,16 +32,49 @@ pub fn register_content(mut builder: content.ContentPackBuilder) {
             flags:content.BLK_OPAQUE | (if solid { content.BLK_EXPLOSION_IMMUNE } else { content.BLK_REQUIRES_TOOL | content.BLK_DROPS_SELF }),
             state_bits:0u16,model_id:0u32,loot_table_id:0u32,map_color:0u32
         }
-        content.ContentPackBuilder.add_block(mut builder,ns,walls[i],block)
-        if solid { let _ = content.ContentPackBuilder.set_block_sound(mut builder,ns,walls[i],.Metal) }
+        content.ContentPackBuilder.add_block(mut builder,ns,paths[i],block)
+        if solid {
+            let _ = content.ContentPackBuilder.set_block_sound(mut builder,ns,paths[i],.Metal)
+            let extras = content.block_extras_default()
+            extras.flags = content.MBLX_NO_LOOT_TABLE
+            let _ = content.ContentPackBuilder.set_block_extras(mut builder,ns,paths[i],extras)
+        } else {
+            let extras = content.block_extras_default()
+            extras.push_reaction = content.PUSH_PULL
+            let _ = content.ContentPackBuilder.set_block_extras(mut builder,ns,paths[i],extras)
+        }
+    }
+    content.ContentPackBuilder.add_block(mut builder,ns,"machine",content.BlockDef {
+        id_hash:0u64,name_off:0u32,name_len:0u32,hardness:8.0f32,blast_res:20.0f32,
+        light_level:0u8,min_tool_tier:content.TOOL_TIER_IRON,tool_kind_mask:content.TOOL_PICKAXE,
+        render_layer:content.RENDER_TRANSLUCENT,flags:content.BLK_REQUIRES_TOOL | content.BLK_DROPS_SELF,
+        state_bits:0u16,model_id:0u32,loot_table_id:0u32,map_color:0u32
+    })
+    let _ = content.ContentPackBuilder.set_block_sound(mut builder,ns,"machine",.Metal)
+    let casing = content.block_extras_default()
+    casing.flags = content.MBLX_EMPTY_OCCLUSION
+    casing.push_reaction = content.PUSH_IMMOVEABLE
+    let _ = content.ContentPackBuilder.set_block_extras(mut builder,ns,"machine",casing)
+    for i in 0u64..paths.len() {
+        if i == 2u64 { continue }
         let item = basic_item(64u16)
         item.category = content.ITEM_BLOCK_ITEM
-        if content.id_hash(ns,walls[i]) > content.id_hash(ns,walls[1u64-i]) { item.block_id = 1u32 }
-        content.ContentPackBuilder.add_item_in_tab(mut builder,ns,walls[i],item,ns,"main")
+        for j in 0u64..paths.len() {
+            if content.id_hash(ns,paths[i]) > content.id_hash(ns,paths[j]) { item.block_id += 1u32 }
+        }
+        content.ContentPackBuilder.add_item_in_tab(mut builder,ns,paths[i],item,ns,"main")
     }
     content.ContentPackBuilder.add_item_in_tab(mut builder,ns,"shrinking_module",basic_item(64u16),ns,"main")
     content.ContentPackBuilder.add_item_in_tab(mut builder,ns,"enlarging_module",basic_item(64u16),ns,"main")
     content.ContentPackBuilder.add_item_in_tab(mut builder,ns,"personal_shrinking_device",basic_item(1u16),ns,"main")
+    let _ = content.ContentPackBuilder.set_creative_tab_icon(mut builder,ns,"main",ns,"machine")
+    // The compact dimension uses a distinct replaceable, invisible void state.
+    content.ContentPackBuilder.add_block(mut builder,ns,paths[2],content.BlockDef {
+        id_hash:0u64,name_off:0u32,name_len:0u32,hardness:-1.0f32,blast_res:3600000.0f32,
+        light_level:0u8,min_tool_tier:0u8,tool_kind_mask:0u16,render_layer:content.RENDER_SOLID,
+        flags:content.BLK_AIR | content.BLK_NO_COLLISION | content.BLK_REPLACEABLE | content.BLK_EXPLOSION_IMMUNE,
+        state_bits:0u16,model_id:0u32,loot_table_id:0u32,map_color:0u32
+    })
     content.ContentPackBuilder.add_dimension(mut builder,ns,"compact_world",content.DimensionDef {
         id_hash:0u64,name_off:0u32,name_len:0u32,min_y:0i32,height:48u32,
         coord_scale:1.0f64,fixed_time:18000i64,flags:content.DIM_HAS_SKYLIGHT
@@ -64,4 +97,14 @@ test "solid wall removal requires a sneaking creative player" {
     assert !may_break_solid(marrow.GAME_MODE_SURVIVAL,marrow.PLAYER_FLAG_SNEAKING)
     assert !may_break_solid(marrow.GAME_MODE_CREATIVE,0u32)
     assert may_break_solid(marrow.GAME_MODE_CREATIVE,marrow.PLAYER_FLAG_SNEAKING)
+}
+
+pub fn on_item_tooltip() needs { marrow.Ui } {
+    let .Some(ctx) = marrow.Ui.tooltip_context() else { return }
+    if ctx.kind != marrow.TOOLTIP_KIND_LINES || ctx.item_hash != content.id_hash("compactmachines","solid_wall") { return }
+    if (ctx.flags & marrow.TOOLTIP_FLAG_SHIFT) != 0u32 {
+        let _ = marrow.Ui.tooltip_add_line("messages.compactmachines.solid_wall",0xAA0000FFu32,marrow.TOOLTIP_STYLE_TRANSLATABLE)
+    } else {
+        let _ = marrow.Ui.tooltip_add_line("messages.compactmachines.hint.hold_shift",0x555555FFu32,marrow.TOOLTIP_STYLE_TRANSLATABLE | marrow.TOOLTIP_STYLE_ITALIC)
+    }
 }

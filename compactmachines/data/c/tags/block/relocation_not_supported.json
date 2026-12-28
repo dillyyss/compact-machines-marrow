@@ -1,0 +1,8 @@
+{
+  "replace": false,
+  "values": [
+    "compactmachines:machine",
+    "compactmachines:solid_wall",
+    "compactmachines:machine_void_air"
+  ]
+}

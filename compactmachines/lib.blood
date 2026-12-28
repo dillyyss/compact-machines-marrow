@@ -15,14 +15,20 @@ pub fn scalar_size(side: i32) -> Option<Size> {
     if side > 45i32 { return .None }
     dimensions(side,side,side)
 }
+priv fn template_id(name: str) -> Option<u8> {
+    for i in 0u8..8u8 { if template_name(i) == name { return .Some(i) } }
+    .None
+}
+priv fn template_name(id: u8) -> str {
+    let names: [str;8] = ["tiny","small","normal","large","giant","colossal","soaryn","farming"]
+    if id >= 8u8 { return "" }
+    names[id.to_u64()].clone()
+}
 pub fn template_size(name: str) -> Option<Size> {
     if name == "farming" { return dimensions(21i32,21i32,11i32) }
-    let names: [str;7] = ["tiny","small","normal","large","giant","colossal","soaryn"]
+    let .Some(id) = template_id(name) else { return .None }
     let sides: [i32;7] = [3i32,5i32,7i32,9i32,11i32,13i32,45i32]
-    for i in 0u64..7u64 {
-        if names[i] == name { return scalar_size(sides[i]) }
-    }
-    .None
+    scalar_size(sides[id.to_u64()])
 }
 
 // MathUtil.getRegionPositionByIndex. Find the smallest enclosing odd square
@@ -61,7 +67,7 @@ pub fn layout(index: u32,name: str) -> Option<Room> {
     let .Some((rx,rz)) = region_offset(index) else { return .None }
     .Some(Room { x:rx*1024i32+8i32,z:rz*1024i32+8i32,size:s,grass:name=="farming" })
 }
-// Outside, interior, solid wall, or the optional floor. Never replace interior blocks.
+// Outside, interior, solid wall, or the optional floor. Only clear the compact void state.
 pub enum Cell { Outside, Interior, Wall, Grass }
 pub fn cell(r: Room,x: i32,y: i32,z: i32) -> Cell {
     let dx = r.size.width/2i32+1i32

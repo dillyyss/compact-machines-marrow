@@ -1,0 +1,130 @@
+namespace compactmachines
+
+// One horizontal slice per call, at most 47*47 cells. Only for new, reserved
+// rooms. The caller advances after a server tick so staged writes are visible.
+pub enum BuildStep { Pending, Ready, Unloaded, Conflict, Invalid }
+pub struct RoomJob {
+    pub index: u32
+    pub template: str
+    pub layer: i32
+    pub phase: u8
+}
+pub fn new_job(index: u32,name: str) -> RoomJob {
+    RoomJob { index:index,template:name.clone(),layer:0i32,phase:0u8 }
+}
+priv fn compact_level(dim: i32) -> bool needs { marrow.WorldRead } {
+    let buf: [u8;64] = [0u8;64]
+    let n = marrow.WorldRead.dimension_name(dim,mut buf)
+    if n <= 0i64 || n > 64i64 { return false }
+    std.bytes.eq(buf[0u64..n.to_u64()],"compactmachines:compact_world")
+}
+// The room generator must never use a guessed dimension ID, a hardcoded
+// global state ID or a permissive "replaceable" test for someone else's blocks.
+pub fn step_room(mut job: RoomJob,dim: i32) -> BuildStep needs { marrow.WorldRead, marrow.WorldWrite } {
+    if !compact_level(dim) { return .Invalid }
+    let .Some(r) = layout(job.index,job.template) else { return .Invalid }
+    let .Some(wall) = marrow.WorldRead.block_state_id("compactmachines:solid_wall") else { return .Invalid }
+    let .Some(grass) = marrow.WorldRead.block_state_id("minecraft:grass_block") else { return .Invalid }
+    let .Some(void_id) = marrow.WorldRead.block_state_id("compactmachines:machine_void_air") else { return .Invalid }
+    if wall == 0u32 || grass == 0u32 || wall == grass || void_id == wall || void_id == grass { return .Invalid }
+    let w = r.size.width+2i32
+    let d = r.size.depth+2i32
+    let h = r.size.height+2i32
+    if job.layer < 0i32 || job.layer >= h || job.phase > 3u8 { return .Invalid }
+    if job.phase == 3u8 { return .Ready }
+    let x0 = r.x-w/2i32
+    let z0 = r.z-d/2i32
+    let y = job.layer
+    let cells: [u32;2209] = [0u32;2209]
+    let count = marrow.WorldRead.get_blocks(dim,x0,y,z0,w.to_u32(),1u32,d.to_u32(),mut cells)
+    if count != (w*d).to_u32() { return .Unloaded }
+    let coords: [i32;6627] = [0i32;6627]
+    let states: [u32;2209] = [0u32;2209]
+    let n = 0u64
+    for i in 0u64..count.to_u64() {
+        let current = cells[i]
+        if current == marrow.BLOCK_UNLOADED { return .Unloaded }
+        let x = x0+i.to_i32()%w
+        let z = z0+i.to_i32()/w
+        let shape = cell(r,x,y,z)
+        let target = if shape is .Wall { wall } else if shape is .Grass { grass } else { 0u32 }
+        if current == target { continue }
+        if current != 0u32 && current != void_id { return .Conflict }
+        if job.phase == 2u8 {
+            // Revisit the missing layer if the host accepted a partial write.
+            job.phase = 1u8
+            return .Pending
+        }
+        if job.phase == 1u8 {
+            coords[n*3u64] = x
+            coords[n*3u64+1u64] = y
+            coords[n*3u64+2u64] = z
+            states[n] = target
+            n += 1u64
+        }
+    }
+    if n > 0u64 && marrow.WorldWrite.set_blocks(dim,coords[0u64..n*3u64],states[0u64..n]) != n.to_u32() {
+        return .Pending
+    }
+    job.layer += 1i32
+    if job.layer == h {
+        job.phase += 1u8
+        job.layer = 0i32
+    }
+    if job.phase == 3u8 { return .Ready }
+    .Pending
+}
+
+test "room generation rejects other worlds and scans the whole volume before writing" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    let dim = 42i32
+    assert marrow.sim_set_dimension_name(sim,dim,"compactmachines:compact_world")
+    marrow.sim_register_block_state(sim,101u32,"compactmachines:solid_wall",true,0u32,-1.0f32,[])
+    marrow.sim_register_block_state(sim,102u32,"minecraft:grass_block",true,0u32,0.6f32,[])
+    marrow.sim_register_block_state(sim,103u32,"compactmachines:machine_void_air",true,0u32,-1.0f32,[])
+    marrow.sim_set_chunk_loaded(sim,dim,0i32,0i32,true)
+    provide { marrow.SimHost(sim) } {
+        let job = new_job(0u32,"tiny")
+        assert step_room(mut job,0i32) is .Invalid
+        marrow.WorldWrite.set_block(dim,8i32,2i32,8i32,103u32)
+        marrow.WorldWrite.set_block(dim,8i32,3i32,8i32,13u32)
+        for i in 0i32..3i32 { assert step_room(mut job,dim) is .Pending }
+        assert step_room(mut job,dim) is .Conflict
+        assert marrow.WorldRead.get_block(dim,6i32,0i32,6i32) == 0u32
+        marrow.WorldWrite.set_block(dim,8i32,3i32,8i32,0u32)
+        for i in 0i32..12i32 { let _ = step_room(mut job,dim) }
+        assert step_room(mut job,dim) is .Ready
+        assert marrow.WorldRead.get_block(dim,6i32,0i32,6i32) == 101u32
+        assert marrow.WorldRead.get_block(dim,8i32,4i32,8i32) == 101u32
+        assert marrow.WorldRead.get_block(dim,8i32,2i32,8i32) == 0u32
+        let again = new_job(0u32,"tiny")
+        for i in 0i32..15i32 { let _ = step_room(mut again,dim) }
+        assert again.phase == 3u8
+    }
+}
+test "farming generation waits for unloaded edges and verifies the floor" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    let dim = 42i32
+    assert marrow.sim_set_dimension_name(sim,dim,"compactmachines:compact_world")
+    marrow.sim_register_block_state(sim,101u32,"compactmachines:solid_wall",true,0u32,-1.0f32,[])
+    marrow.sim_register_block_state(sim,102u32,"minecraft:grass_block",true,0u32,0.6f32,[])
+    marrow.sim_register_block_state(sim,103u32,"compactmachines:machine_void_air",true,0u32,-1.0f32,[])
+    for x in -1i32..2i32 { for z in -1i32..2i32 { marrow.sim_set_chunk_loaded(sim,dim,x,z,true) } }
+    marrow.sim_set_chunk_loaded(sim,dim,1i32,1i32,false)
+    provide { marrow.SimHost(sim) } {
+        let job = new_job(0u32,"farming")
+        assert step_room(mut job,dim) is .Unloaded
+        assert job.layer == 0i32
+    }
+    marrow.sim_set_chunk_loaded(sim,dim,1i32,1i32,true)
+    provide { marrow.SimHost(sim) } {
+        let job = new_job(0u32,"farming")
+        for i in 0i32..39i32 { let _ = step_room(mut job,dim) }
+        assert step_room(mut job,dim) is .Ready
+        assert marrow.WorldRead.get_block(dim,-2i32,1i32,18i32) == 102u32
+        assert marrow.WorldRead.get_block(dim,-3i32,1i32,18i32) == 101u32
+        assert marrow.WorldRead.get_block(dim,8i32,2i32,8i32) == 0u32
+    }
+}

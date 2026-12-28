@@ -6,10 +6,10 @@ An unofficial, work-in-progress Blood port of [Compact Machines](https://github.
 
 ## What works in the build
 
-- Registered both wall blocks, their items, two atom modules and the personal shrinking device. The device has no travel action yet.
+- Registered the machine casing, two walls, the void block, two atom modules and the personal shrinking device. The device has no travel action yet.
 - Included original textures, English names, models, four shaped recipes and mining tags.
 - Implemented the room layout calculations for the eight built-in templates, the region spiral, inner floor, shell and spawn point.
-- Registered the compact dimension descriptor. This alone does not establish a playable void dimension.
+- Added the compact dimension, flat generator and biome data. Room reservations, staged shell generation and recovery work in simulator tests. The gameplay hooks that initiate room creation and travel are still pending.
 
 See [the implementation audit](PARITY.md) for verification and remaining work.
 
@@ -19,4 +19,4 @@ Use Marrow 0.3.20 and Blood 0.0.25 on PATH. Set MARROW_SDK to the unpacked SDK d
 
 ## License
 
-MIT. Copyright (c) 2024 Compact Mods. See [LICENSE](LICENSE). This port adapts upstream mechanics and generated resources. The two block textures and three item textures are unmodified upstream files.
+MIT. Copyright (c) 2024 Compact Mods. See [LICENSE](LICENSE). This port adapts upstream mechanics and generated resources. The four block textures and three item textures are unmodified upstream files.

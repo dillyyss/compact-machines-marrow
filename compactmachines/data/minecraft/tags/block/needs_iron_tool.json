@@ -1,6 +1,7 @@
 {
   "replace": false,
   "values": [
-    "compactmachines:wall"
+    "compactmachines:wall",
+    "compactmachines:machine"
   ]
 }

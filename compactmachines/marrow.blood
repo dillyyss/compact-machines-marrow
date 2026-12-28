@@ -6,6 +6,6 @@ Mod {
     side: .Both
     namespaces: ["compactmachines"]
     mc: ["26.4.1"]
-    caps: [.WorldRead, .WorldWrite]
-    hooks: [.BlockBreak]
+    caps: [.WorldRead, .WorldWrite, .Hud, .Save]
+    hooks: [.BlockBreak, .ItemTooltip]
 }
