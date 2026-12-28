@@ -1,0 +1,147 @@
+namespace compactmachines
+
+test "room lookup inverts the spiral across negative quadrants and refuses walls" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    provide { marrow.SimHost(sim) } {
+        for i in 0u32..81u32 {
+            let .Some(rec) = reserve_room("tiny",1u64,2u64,i.to_u64()) else { assert false; return }
+            let .Some(r) = layout(rec.index,"tiny") else { assert false; return }
+            let pos = marrow.Vec3d { x:r.x.to_f64()+0.5f64,y:2.0f64,z:r.z.to_f64()+0.5f64 }
+            assert room_at(pos).is_none()
+            rec.ready = true
+            assert marrow.Save.save_blob(index_key(rec.index),record_bytes(rec))
+            let .Some(found) = room_at(pos) else { assert false; return }
+            assert found.code == rec.code && found.index == i
+            pos.x = pos.x-2.0f64
+            assert room_at(pos).is_none()
+        }
+    }
+}
+test "a blocked head or an unloaded neighboring chunk prevents travel" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    marrow.sim_set_chunk_loaded(sim,0i32,0i32,0i32,true)
+    let d = Destination { dim:0i32,pos:marrow.Vec3d { x:0.1f64,y:64.5f64,z:5.0f64 },yaw:1.0f32,pitch:0.0f32 }
+    provide { marrow.SimHost(sim) } { assert !clear_pose(d) }
+    marrow.sim_set_chunk_loaded(sim,0i32,-1i32,0i32,true)
+    provide { marrow.SimHost(sim) } {
+        assert clear_pose(d)
+        marrow.WorldWrite.set_block(0i32,-1i32,66i32,4i32,99u32)
+        assert !clear_pose(d)
+    }
+}
+test "consume one matching core, generate tiny, enter and return using the device" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    let id = 1u32
+    let start = marrow.Vec3d { x:4.5f64,y:60.0f64,z:4.5f64 }
+    let eid = marrow.sim_add_player(sim,id,0i32,start)
+    let v = marrow.player_vitals_empty()
+    v.health = 20.0f32
+    marrow.sim_set_player_name(sim,id,"Alex")
+    v.game_mode = marrow.GAME_MODE_SURVIVAL
+    marrow.sim_set_player_vitals(sim,id,.Some(v))
+    marrow.sim_set_player_eye_height(sim,id,.Some(1.62f32))
+    marrow.sim_set_entity_attr_base(sim,eid,content.id_hash("minecraft","block_interaction_range"),4.5f64)
+    assert marrow.sim_set_dimension_name(sim,0i32,"minecraft:overworld")
+    assert marrow.sim_set_dimension_name(sim,7i32,"compactmachines:compact_world")
+    marrow.sim_set_chunk_loaded(sim,0i32,0i32,0i32,true)
+    marrow.sim_set_chunk_loaded(sim,7i32,0i32,0i32,true)
+    marrow.sim_register_block_state(sim,100u32,"compactmachines:machine",true,0u32,1.0f32,[])
+    marrow.sim_register_block_state(sim,101u32,"compactmachines:solid_wall",true,0u32,-1.0f32,[])
+    marrow.sim_register_block_state(sim,102u32,"minecraft:grass_block",true,0u32,0.6f32,[])
+    marrow.sim_register_block_state(sim,103u32,"compactmachines:machine_void_air",true,0u32,-1.0f32,[])
+    let p = Casing { dim:0i32,x:5i32,y:60i32,z:4i32 }
+    let paper = content.id_hash("minecraft","paper")
+    let device = content.id_hash("compactmachines","personal_shrinking_device")
+    let ev = provide { marrow.SimHost(sim) } { marrow.Core.event_context() }
+    ev.player_id = id
+    ev.dim = p.dim
+    ev.x = p.x
+    ev.y = p.y
+    ev.z = p.z
+    ev.block_hash = content.id_hash("compactmachines","machine")
+    ev.item_hash = paper
+    marrow.sim_set_event_context(sim,ev)
+    provide { marrow.SimHost(sim) } {
+        marrow.WorldWrite.set_block(p.dim,p.x,p.y,p.z,100u32)
+        let meta = marrow.WorldWrite.component_intern_snbt(0u32,marrow.SNBT_ITEM_CUSTOM_DATA,core_patch(0u8))
+        let stack = marrow.StackHandle { key:resource.key_from_bits(paper),amount:2i64,aux_val:meta.to_u64() }
+        assert marrow.WorldWrite.set_player_slot(id,0u16,stack)
+        assert accessible(id,p)
+        assert on_block_interact()
+        assert !on_block_interact()
+        assert marrow.WorldRead.player_slot_get(id,0u16).amount == 1i64
+        let tool = marrow.StackHandle { key:resource.key_from_bits(device),amount:1i64,aux_val:0u64 }
+        assert marrow.WorldWrite.set_player_slot(id,0u16,tool)
+    }
+    ev.item_hash = device
+    marrow.sim_set_event_context(sim,ev)
+    provide { marrow.SimHost(sim) } {
+        assert on_block_interact()
+        assert !on_block_interact()
+    }
+    marrow.sim_set_player_may_interact(sim,id,p.dim,p.x,p.y,p.z,false)
+    provide { marrow.SimHost(sim) } {
+        let _ = on_server_tick()
+        assert !on_block_interact()
+        assert marrow.WorldRead.player_dim(id) == 0i32
+    }
+    marrow.sim_set_player_may_interact(sim,id,p.dim,p.x,p.y,p.z,true)
+    provide { marrow.SimHost(sim) } { assert on_block_interact() }
+    marrow.sim_set_player_selected_slot(sim,id.to_u64(),2u32)
+    provide { marrow.SimHost(sim) } { let _ = on_server_tick() }
+    marrow.sim_set_player_selected_slot(sim,id.to_u64(),0u32)
+    provide { marrow.SimHost(sim) } {
+        assert on_block_interact()
+        for i in 0u32..17u32 { let _ = on_server_tick() }
+        assert marrow.WorldRead.player_dim(id) == 7i32
+    }
+    ev.dim = 7i32
+    ev.block_hash = 0u64
+    marrow.sim_set_event_context(sim,ev)
+    provide { marrow.SimHost(sim) } {
+        let .Some((hi,lo)) = marrow.WorldRead.player_uuid(id) else { assert false; return }
+        let .Bound(rec) = socket(p) else { assert false; return }
+        assert recall(point_header(hi,lo,rec.code,true)).is_none()
+    }
+    v.flags = marrow.PLAYER_FLAG_SNEAKING
+    marrow.sim_set_player_vitals(sim,id,.Some(v))
+    provide { marrow.SimHost(sim) } {
+        assert on_item_action()
+        let .Some((hi,lo)) = marrow.WorldRead.player_uuid(id) else { assert false; return }
+        let .Bound(rec) = socket(p) else { assert false; return }
+        assert recall(point_header(hi,lo,rec.code,true)).is_some()
+        assert marrow.WorldRead.player_dim(id) == 7i32
+    }
+    v.flags = 0u32
+    marrow.sim_set_player_vitals(sim,id,.Some(v))
+    provide { marrow.SimHost(sim) } {
+        assert on_item_action()
+        let _ = on_server_tick()
+        let .Some(back) = current_pose(id) else { assert false; return }
+        assert back.dim == 0i32 && back.pos.x == start.x && back.pos.z == start.z && back.pos.y == start.y
+    }
+    v.flags = marrow.PLAYER_FLAG_SNEAKING
+    marrow.sim_set_player_vitals(sim,id,.Some(v))
+    marrow.sim_set_player_selected_slot(sim,id.to_u64(),1u32)
+    ev.dim = 0i32
+    ev.block_hash = content.id_hash("compactmachines","machine")
+    ev.item_hash = 0u64
+    marrow.sim_set_event_context(sim,ev)
+    provide { marrow.SimHost(sim) } {
+        let .Bound(original) = socket(p) else { assert false; return }
+        assert on_block_interact()
+        assert socket(p) is .Empty
+        let paper_stack = marrow.WorldRead.player_slot_get(id,1u16)
+        assert paper_stack.amount == 1i64 && paper_stack.key.bits == paper
+        let meta = paper_stack.aux_val.to_u32()
+        assert bound_paper(99u32,meta).is_none()
+        let dest = Casing { dim:0i32,x:6i32,y:60i32,z:4i32 }
+        assert insert_core(dest,id,1u16,paper,meta)
+        let .Bound(moved) = socket(dest) else { assert false; return }
+        assert moved.ready && moved.code == original.code && moved.index == original.index
+        assert marrow.WorldRead.player_slot_get(id,1u16).amount == 0i64
+    }
+}

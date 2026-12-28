@@ -13,5 +13,6 @@
   "item.compactmachines.machine": "Compact Machine",
   "block.compactmachines.machine_void_air": "Machine Void Air",
   "biome.compactmachines.machine": "Compact Machine",
-  "dimension.compactmachines.compact_world": "Compact Machine"
+  "dimension.compactmachines.compact_world": "Compact Machine",
+  "rooms.compactmachines.spawnpoint_set": "Room spawn for %s updated."
 }

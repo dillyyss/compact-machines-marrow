@@ -1,0 +1,66 @@
+namespace compactmachines
+
+priv fn parse_label(raw: [u8]) -> Option<u64> {
+    if raw.len() != 14u64 || raw[4] != 45u8 || raw[9] != 45u8 { return .None }
+    let alphabet: [u8] = SYMBOLS
+    let bits = 0u64
+    for i in 0u64..12u64 {
+        let c = raw[i+i/4u64]
+        let j = 0u64
+        while j < alphabet.len() && alphabet[j] != c { j += 1u64 }
+        if j == alphabet.len() { return .None }
+        bits = (bits << 5u64) | j
+    }
+    .Some(bits)
+}
+priv fn bound_meta(rec: Reservation) -> u32 needs { marrow.WorldWrite } {
+    let .Some(label) = room_label(rec.code) else { return 0u32 }
+    let colors: [i32;8] = [-3581165i32,-2829614i32,-265674i32,-14607570i32,-12331315i32,-12435646i32,-8704066i32,-16711936i32]
+    let color = colors[rec.template.to_u64()]
+    let patch = "{\"compactmachines:room_code\":\"${label}\",\"compactmachines:machine_color\":${color}}"
+    marrow.WorldWrite.component_intern_snbt(0u32,marrow.SNBT_ITEM_CUSTOM_DATA,patch)
+}
+// The ASCII code is only a lookup hint. Require the entire reconstructed
+// component patch and the server-side owner to match before taking the stack.
+priv fn bound_paper(player: u32,meta: u32) -> Option<Reservation> needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    if meta == 0u32 || meta == marrow.META_ID_INVALID { return .None }
+    let raw: [u8;512] = [0u8;512]
+    let n = marrow.WorldRead.component_export(meta,mut raw)
+    if n < 14i64 || n > 512i64 { return .None }
+    let .Some((hi,lo)) = marrow.WorldRead.player_uuid(player) else { return .None }
+    let end = n.to_u64()-13u64
+    for i in 0u64..end {
+        if parse_label(raw[i..i+14u64]) is .Some(code) {
+            let .Some(rec) = lookup_room(code) else { return .None }
+            if rec.hi == hi && rec.lo == lo && bound_meta(rec) == meta { return .Some(rec) }
+            return .None
+        }
+    }
+    .None
+}
+priv fn remove_core(p: Casing,player: u32,slot: u16) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let .Some(v) = marrow.WorldRead.player_vitals(player) else { return false }
+    if (v.flags & marrow.PLAYER_FLAG_SNEAKING) == 0u32 || marrow.WorldRead.player_slot_get(player,slot).amount != 0i64 { return false }
+    let old = socket(p)
+    let meta = 0u32
+    if old is .Core(id) {
+        meta = marrow.WorldWrite.component_intern_snbt(0u32,marrow.SNBT_ITEM_CUSTOM_DATA,core_patch(id))
+    } else if old is .Bound(rec) {
+        let .Some((hi,lo)) = marrow.WorldRead.player_uuid(player) else { return false }
+        if rec.hi != hi || rec.lo != lo { return false }
+        meta = bound_meta(rec)
+    }
+    if meta == 0u32 || meta == marrow.META_ID_INVALID { return false }
+    let paper = content.id_hash("minecraft","paper")
+    if marrow.WorldWrite.player_inventory_transfer(player,slot,paper,meta,1i64,0u16,false).moved != 1i64 { return false }
+    let empty: [u8;36] = [0u8;36]
+    let pos = position_bytes(p)
+    for i in 0u64..16u64 { empty[i] = pos[i] }
+    empty[16] = 1u8
+    empty[18] = 2u8
+    let digest = std.hash.xxh64(empty[0u64..28u64],0u64)
+    wire.put_u64_le(mut empty,28u64,digest)
+    if marrow.Save.save_blob(casing_key(p),empty) { return true }
+    let _ = marrow.WorldWrite.player_inventory_transfer(player,slot,paper,meta,-1i64,0u16,false)
+    false
+}

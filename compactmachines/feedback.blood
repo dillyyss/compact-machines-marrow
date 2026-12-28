@@ -1,0 +1,13 @@
+namespace compactmachines
+
+priv fn confirm_spawn(player: u32) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let name = marrow.WorldRead.player_name(player)
+    let raw: [u8] = name
+    if raw.len() == 0u64 || raw.len() > 16u64 { return }
+    for i in 0u64..raw.len() {
+        let c = raw[i]
+        if (c < 48u8 || c > 57u8) && (c < 65u8 || c > 90u8) && (c < 97u8 || c > 122u8) && c != 95u8 { return }
+    }
+    let text = "{\"translate\":\"rooms.compactmachines.spawnpoint_set\",\"with\":[\"${name}\"],\"color\":\"green\"}"
+    let _ = marrow.WorldWrite.send_player_message(player,marrow.MSG_KIND_ACTIONBAR | marrow.MSG_FLAG_JSON,text)
+}

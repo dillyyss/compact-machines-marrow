@@ -1,0 +1,39 @@
+namespace compactmachines
+
+// Vanilla paper carries the two upstream component values in one custom_data compound.
+priv fn core_patch(id: u8) -> str {
+    let patches: [str;8] = [
+        "{\"compactmachines:room_template\":\"compactmachines:tiny\",\"compactmachines:machine_color\":-3581165}",
+        "{\"compactmachines:room_template\":\"compactmachines:small\",\"compactmachines:machine_color\":-2829614}",
+        "{\"compactmachines:room_template\":\"compactmachines:normal\",\"compactmachines:machine_color\":-265674}",
+        "{\"compactmachines:room_template\":\"compactmachines:large\",\"compactmachines:machine_color\":-14607570}",
+        "{\"compactmachines:room_template\":\"compactmachines:giant\",\"compactmachines:machine_color\":-12331315}",
+        "{\"compactmachines:room_template\":\"compactmachines:colossal\",\"compactmachines:machine_color\":-12435646}",
+        "{\"compactmachines:room_template\":\"compactmachines:soaryn\",\"compactmachines:machine_color\":-8704066}",
+        "{\"compactmachines:room_template\":\"compactmachines:farming\",\"compactmachines:machine_color\":-16711936}"
+    ]
+    if id >= 8u8 { return "" }
+    patches[id.to_u64()].clone()
+}
+priv fn identify_core(item: u64,meta: u32) -> Option<u8> needs { marrow.WorldWrite } {
+    if item != content.id_hash("minecraft","paper") || meta == marrow.META_ID_INVALID || meta == 0u32 { return .None }
+    for i in 0u8..8u8 {
+        if marrow.WorldWrite.component_intern_snbt(0u32,marrow.SNBT_ITEM_CUSTOM_DATA,core_patch(i)) == meta { return .Some(i) }
+    }
+    .None
+}
+test "all eight paper cores require an exact item and component match" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    provide { marrow.SimHost(sim) } {
+        let paper = content.id_hash("minecraft","paper")
+        assert identify_core(paper,0u32).is_none()
+        for i in 0u8..8u8 {
+            let meta = marrow.WorldWrite.component_intern_snbt(0u32,marrow.SNBT_ITEM_CUSTOM_DATA,core_patch(i))
+            assert meta != 0u32
+            assert identify_core(0u64,meta).is_none()
+            let .Some(id) = identify_core(paper,meta) else { assert false; return }
+            assert id == i
+        }
+    }
+}

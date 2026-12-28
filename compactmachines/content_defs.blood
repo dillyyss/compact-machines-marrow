@@ -66,7 +66,9 @@ pub fn register_content(mut builder: content.ContentPackBuilder) {
     }
     content.ContentPackBuilder.add_item_in_tab(mut builder,ns,"shrinking_module",basic_item(64u16),ns,"main")
     content.ContentPackBuilder.add_item_in_tab(mut builder,ns,"enlarging_module",basic_item(64u16),ns,"main")
-    content.ContentPackBuilder.add_item_in_tab(mut builder,ns,"personal_shrinking_device",basic_item(1u16),ns,"main")
+    let device = basic_item(1u16)
+    device.flags = content.ITEM_CONSUME_USE_CLIENT
+    content.ContentPackBuilder.add_item_in_tab(mut builder,ns,"personal_shrinking_device",device,ns,"main")
     let _ = content.ContentPackBuilder.set_creative_tab_icon(mut builder,ns,"main",ns,"machine")
     // The compact dimension uses a distinct replaceable, invisible void state.
     content.ContentPackBuilder.add_block(mut builder,ns,paths[2],content.BlockDef {
@@ -84,8 +86,14 @@ pub fn register_content(mut builder: content.ContentPackBuilder) {
 priv fn may_break_solid(mode: u8,flags: u32) -> bool {
     mode == marrow.GAME_MODE_CREATIVE && (flags & marrow.PLAYER_FLAG_SNEAKING) != 0u32
 }
-pub fn on_block_break() -> bool needs { marrow.Core, marrow.WorldRead } {
+pub fn on_block_break() -> bool needs { marrow.Core, marrow.WorldRead, marrow.Save } {
     let ev = marrow.Core.event_context()
+    if ev.block_hash == content.id_hash("compactmachines","machine") {
+        let p = Casing { dim:ev.dim,x:ev.x,y:ev.y,z:ev.z }
+        if socket(p) is .Empty { return false }
+        marrow.Core.cancel_event()
+        return true
+    }
     if ev.block_hash != content.id_hash("compactmachines","solid_wall") { return false }
     if marrow.WorldRead.player_vitals(ev.player_id) is .Some(player) {
         if may_break_solid(player.game_mode,player.flags) { return false }

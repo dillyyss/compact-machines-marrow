@@ -7,5 +7,5 @@ Mod {
     namespaces: ["compactmachines"]
     mc: ["26.4.1"]
     caps: [.WorldRead, .WorldWrite, .Hud, .Save]
-    hooks: [.BlockBreak, .ItemTooltip]
+    hooks: [.BlockInteract, .ItemAction, .ServerTick, .BlockBreak, .ItemTooltip]
 }

@@ -1,0 +1,106 @@
+namespace compactmachines
+
+@derive(Copy)
+priv struct Casing {
+    dim: i32
+    x: i32
+    y: i32
+    z: i32
+}
+priv fn position_bytes(p: Casing) -> [u8;16] {
+    let b: [u8;16] = [0u8;16]
+    wire.put_i32_le(mut b,0u64,p.dim)
+    wire.put_i32_le(mut b,4u64,p.x)
+    wire.put_i32_le(mut b,8u64,p.y)
+    wire.put_i32_le(mut b,12u64,p.z)
+    b
+}
+priv fn casing_key(p: Casing) -> u64 {
+    0xB000000000000000u64 | (std.hash.xxh64(position_bytes(p),0u64) >> 4u64)
+}
+priv enum Socket { Empty, Core(u8), Bound(Reservation), Invalid }
+priv fn socket(p: Casing) -> Socket needs { marrow.Save } {
+    let b: [u8;36] = [0u8;36]
+    let n = marrow.Save.load_blob(casing_key(p),mut b)
+    if n == -1i64 { return .Empty }
+    if n != 36i64 || !std.bytes.eq(b[0u64..16u64],position_bytes(p)) || b[16] != 1u8 || b[17] >= 8u8 { return .Invalid }
+    if wire.get_u64_le(b,28u64) != std.hash.xxh64(b[0u64..28u64],0u64) { return .Invalid }
+    if b[18] == 2u8 { return .Empty }
+    if b[18] == 0u8 { return .Core(b[17]) }
+    if b[18] != 1u8 { return .Invalid }
+    let .Some(rec) = lookup_room(wire.get_u64_le(b,20u64)) else { return .Invalid }
+    if rec.template != b[17] { return .Invalid }
+    .Bound(rec)
+}
+priv fn persist_core(p: Casing,id: u8,code: Option<u64>) -> bool needs { marrow.Save } {
+    if id >= 8u8 { return false }
+    let b: [u8;36] = [0u8;36]
+    let pos = position_bytes(p)
+    for i in 0u64..16u64 { b[i] = pos[i] }
+    b[16] = 1u8
+    b[17] = id
+    if code is .Some(bits) {
+        b[18] = 1u8
+        wire.put_u64_le(mut b,20u64,bits)
+    }
+    let digest = std.hash.xxh64(b[0u64..28u64],0u64)
+    wire.put_u64_le(mut b,28u64,digest)
+    marrow.Save.save_blob(casing_key(p),b)
+}
+priv fn bind_core(p: Casing,hi: u64,lo: u64) -> Option<Reservation> needs { marrow.Save } {
+    let current = socket(p)
+    if current is .Bound(rec) {
+        if rec.hi == hi && rec.lo == lo { return .Some(rec) }
+        return .None
+    }
+    let .Core(id) = current else { return .None }
+    let .Some(rec) = reserve_room(template_name(id),hi,lo,casing_key(p)^hi^lo) else { return .None }
+    if !persist_core(p,id,.Some(rec.code)) { return .None }
+    .Some(rec)
+}
+priv fn casing_exists(p: Casing) -> bool needs { marrow.WorldRead } {
+    if !marrow.WorldRead.is_loaded(p.dim,p.x >> 4i32,p.z >> 4i32) { return false }
+    let .Some(state) = marrow.WorldRead.block_state_id("compactmachines:machine") else { return false }
+    state != 0u32 && marrow.WorldRead.get_block(p.dim,p.x,p.y,p.z) == state
+}
+priv fn insert_core(p: Casing,player: u32,slot: u16,item: u64,meta: u32) -> bool needs { marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    if !(socket(p) is .Empty) { return false }
+    if item != content.id_hash("minecraft","paper") { return false }
+    let id = 0u8
+    let code: Option<u64> = .None
+    if identify_core(item,meta) is .Some(template) { id = template }
+    else if bound_paper(player,meta) is .Some(rec) {
+        if compact_level(p.dim) {
+            let .Some(origin) = current_pose(player) else { return false }
+            let .Some(parent) = room_at(origin.pos) else { return false }
+            if parent.code == rec.code { return false }
+        }
+        id = rec.template
+        code = .Some(rec.code)
+    } else { return false }
+    if marrow.WorldWrite.player_inventory_transfer(player,slot,item,meta,-1i64,0u16,false).moved != -1i64 { return false }
+    if persist_core(p,id,code) { return true }
+    let _ = marrow.WorldWrite.player_inventory_transfer(player,slot,item,meta,1i64,0u16,false)
+    false
+}
+test "a casing binds once and verifies its dimension, owner and saved identity" {
+    let sim = marrow.sim_new()
+    defer { marrow.sim_close(move sim) }
+    provide { marrow.SimHost(sim) } {
+        let p = Casing { dim:0i32,x:-1i32,y:64i32,z:12i32 }
+        assert socket(p) is .Empty
+        assert bind_core(p,1u64,2u64).is_none()
+        assert persist_core(p,7u8,.None)
+        let .Some(a) = bind_core(p,1u64,2u64) else { assert false; return }
+        assert a.template == 7u8 && !a.ready
+        assert bind_core(p,3u64,2u64).is_none()
+        let .Some(b) = bind_core(p,1u64,2u64) else { assert false; return }
+        assert a.code == b.code && a.index == b.index
+        let buf: [u8;36] = [0u8;36]
+        assert marrow.Save.load_blob(casing_key(p),mut buf) == 36i64
+        p.dim = -1i32
+        assert socket(p) is .Empty
+        assert marrow.Save.save_blob(casing_key(p),buf)
+        assert socket(p) is .Invalid
+    }
+}

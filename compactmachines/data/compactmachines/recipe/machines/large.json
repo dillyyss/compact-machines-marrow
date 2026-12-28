@@ -1,0 +1,25 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "WWW",
+    "EPS",
+    "WWW"
+  ],
+  "key": {
+    "W": "compactmachines:wall",
+    "E": "compactmachines:enlarging_module",
+    "S": "compactmachines:shrinking_module",
+    "P": "#c:gems/diamond"
+  },
+  "result": {
+    "id": "minecraft:paper",
+    "count": 1,
+    "components": {
+      "minecraft:custom_data": {
+        "compactmachines:room_template": "compactmachines:large",
+        "compactmachines:machine_color": -14607570
+      }
+    }
+  }
+}

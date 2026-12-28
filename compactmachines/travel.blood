@@ -1,0 +1,173 @@
+namespace compactmachines
+
+priv fn compact_id() -> Option<i32> needs { marrow.WorldRead } {
+    let dims: [i32;256] = [0i32;256]
+    let n = marrow.WorldRead.dimension_list(mut dims)
+    for i in 0u64..n.to_u64() {
+        if compact_level(dims[i]) { return .Some(dims[i]) }
+    }
+    .None
+}
+priv fn device_held(player: u32) -> bool needs { marrow.WorldRead } {
+    let slot = marrow.WorldRead.player_selected_slot(player.to_u64()).to_u16()
+    let stack = marrow.WorldRead.player_slot_get(player,slot)
+    stack.amount == 1i64 && stack.key.bits == content.id_hash("compactmachines","personal_shrinking_device")
+}
+priv fn current_pose(player: u32) -> Option<Destination> needs { marrow.WorldRead } {
+    let .Some(vitals) = marrow.WorldRead.player_vitals(player) else { return .None }
+    if !(vitals.health > 0.0f32) || vitals.game_mode == marrow.GAME_MODE_SPECTATOR || (vitals.flags & marrow.PLAYER_FLAG_DEAD) != 0u32 { return .None }
+    let .Some((pos,yaw,pitch)) = marrow.WorldRead.player_pose(player) else { return .None }
+    let d = Destination { dim:marrow.WorldRead.player_dim(player),pos:pos,yaw:yaw,pitch:pitch }
+    if !valid_pose(d) { return .None }
+    .Some(d)
+}
+priv fn accessible(player: u32,p: Casing) -> bool needs { marrow.WorldRead } {
+    let .Some(d) = current_pose(player) else { return false }
+    if d.dim != p.dim || !casing_exists(p) || !marrow.WorldRead.player_may_interact(player,p.dim,p.x,p.y,p.z) { return false }
+    let .Some(height) = marrow.WorldRead.player_eye_height(player) else { return false }
+    let .Some(reach) = marrow.WorldRead.entity_attr_value(marrow.player_entity(player),content.id_hash("minecraft","block_interaction_range")) else { return false }
+    let dx = std.f64.abs(d.pos.x-p.x.to_f64()-0.5f64)-0.5f64
+    let dy = std.f64.abs(d.pos.y+height.to_f64()-p.y.to_f64()-0.5f64)-0.5f64
+    let dz = std.f64.abs(d.pos.z-p.z.to_f64()-0.5f64)-0.5f64
+    if dx < 0.0f64 { dx = 0.0f64 }
+    if dy < 0.0f64 { dy = 0.0f64 }
+    if dz < 0.0f64 { dz = 0.0f64 }
+    reach > 0.0f64 && reach <= 64.0f64 && dx*dx+dy*dy+dz*dz <= reach*reach
+}
+priv fn clear_pose(d: Destination) -> bool needs { marrow.WorldRead } {
+    if !valid_pose(d) { return false }
+    let x0 = std.f64.floor(d.pos.x-0.3f64).to_i32()
+    let x1 = std.f64.floor(d.pos.x+0.2999999f64).to_i32()+1i32
+    let z0 = std.f64.floor(d.pos.z-0.3f64).to_i32()
+    let z1 = std.f64.floor(d.pos.z+0.2999999f64).to_i32()+1i32
+    let y0 = std.f64.floor(d.pos.y).to_i32()
+    let y1 = std.f64.floor(d.pos.y+1.7999999f64).to_i32()+1i32
+    for x in x0..x1 {
+        for z in z0..z1 {
+            if !marrow.WorldRead.is_loaded(d.dim,x >> 4i32,z >> 4i32) { return false }
+            for y in y0..y1 {
+                if marrow.WorldRead.get_block(d.dim,x,y,z) != 0u32 { return false }
+            }
+        }
+    }
+    true
+}
+@derive(Copy)
+priv struct Trip {
+    player: u32
+    hi: u64
+    lo: u64
+    p: Casing
+    code: u64
+    dim: i32
+    age: u32
+    layer: i32
+    phase: u8
+    leaving: bool
+}
+priv struct Trips { slots: [Trip;8] }
+priv fn empty_trips() -> Trips {
+    let idle = Trip { player:0u32,hi:0u64,lo:0u64,p:Casing { dim:0i32,x:0i32,y:0i32,z:0i32 },code:0u64,dim:0i32,age:0u32,layer:0i32,phase:0u8,leaving:false }
+    Trips { slots:[idle;8] }
+}
+priv fn schedule(t: Trip,x: i32,z: i32,radius: u8) -> bool needs { marrow.Core, marrow.WorldWrite } {
+    let .Some(lease) = marrow.state_claim_server<Trips>(|| empty_trips()) else { return false }
+    defer marrow.state_release<Trips>(move lease)
+    let free = 8u64
+    for i in 0u64..8u64 {
+        let old = lease.value.slots[i]
+        if old.player == t.player || (old.player != 0u32 && old.code == t.code) { return false }
+        if old.player == 0u32 { free = i }
+    }
+    if free == 8u64 { return false }
+    let _ = marrow.WorldWrite.chunk_ticket(t.dim,x >> 4i32,z >> 4i32,radius,240u32)
+    lease.value.slots[free] = t
+    true
+}
+priv fn tick_trip(mut t: Trip) -> bool needs { marrow.Save, marrow.WorldRead, marrow.WorldWrite } {
+    t.age = t.age+1u32
+    if t.age > 220u32 || !device_held(t.player) { return false }
+    let .Some((hi,lo)) = marrow.WorldRead.player_uuid(t.player) else { return false }
+    if hi != t.hi || lo != t.lo { return false }
+    let .Some(origin) = current_pose(t.player) else { return false }
+    let key = point_header(hi,lo,t.code,false)
+    if t.leaving {
+        if !compact_level(origin.dim) { return false }
+        let .Some(here) = room_at(origin.pos) else { return false }
+        let .Some(d) = recall(key) else { return false }
+        if here.code != t.code || d.dim != t.dim { return false }
+        if !clear_pose(d) { return true }
+        let _ = marrow.WorldWrite.player_teleport(t.player,d.dim,d.pos,d.yaw,d.pitch)
+        return false
+    }
+    if !accessible(t.player,t.p) || !compact_level(t.dim) { return false }
+    let .Bound(rec) = socket(t.p) else { return false }
+    if rec.code != t.code || rec.hi != hi || rec.lo != lo { return false }
+    if !rec.ready {
+        let job = RoomJob { index:rec.index,template:template_name(rec.template),layer:t.layer,phase:t.phase }
+        let result = advance_reserved(mut job,t.code,hi,lo,t.dim)
+        t.layer = job.layer
+        t.phase = job.phase
+        return !(result is .Invalid) && !(result is .Conflict)
+    }
+    let .Some(r) = layout(rec.index,template_name(rec.template)) else { return false }
+    let (x,y,z) = spawn_point(r)
+    let target = Destination { dim:t.dim,pos:marrow.Vec3d { x:x,y:y,z:z },yaw:0.0f32,pitch:0.0f32 }
+    if recall(point_header(hi,lo,t.code,true)) is .Some(custom) { target = custom }
+    let .Some(dest) = room_at(target.pos) else { return false }
+    if target.dim != t.dim || dest.code != t.code { return false }
+    if !clear_pose(target) { return true }
+    if !clear_pose(origin) || !remember(key,origin) { return false }
+    let _ = marrow.WorldWrite.player_teleport(t.player,t.dim,target.pos,target.yaw,target.pitch)
+    false
+}
+pub fn on_server_tick() -> u64 needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let .Some(lease) = marrow.state_claim_server<Trips>(|| empty_trips()) else { return 0u64 }
+    defer marrow.state_release<Trips>(move lease)
+    for i in 0u64..8u64 {
+        let t = lease.value.slots[i]
+        if t.player == 0u32 { continue }
+        if !tick_trip(mut t) { t.player = 0u32 }
+        lease.value.slots[i] = t
+    }
+    0u64
+}
+pub fn on_block_interact() -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let ev = marrow.Core.event_context()
+    if ev.hand != 0u8 || ev.block_hash != content.id_hash("compactmachines","machine") || ev.player_id == 0u32 { return false }
+    let p = Casing { dim:ev.dim,x:ev.x,y:ev.y,z:ev.z }
+    if !accessible(ev.player_id,p) { return false }
+    let slot = marrow.WorldRead.player_selected_slot(ev.player_id.to_u64()).to_u16()
+    let s = marrow.WorldRead.player_slot_get(ev.player_id,slot)
+    if s.amount == 0i64 && ev.item_hash == 0u64 { return remove_core(p,ev.player_id,slot) }
+    if s.amount <= 0i64 || s.key.bits != ev.item_hash { return false }
+    if s.key.bits == content.id_hash("minecraft","paper") {
+        return insert_core(p,ev.player_id,slot,s.key.bits,s.aux_val.to_u32())
+    }
+    if !device_held(ev.player_id) { return false }
+    let .Some((hi,lo)) = marrow.WorldRead.player_uuid(ev.player_id) else { return false }
+    let .Some(dim) = compact_id() else { return false }
+    let .Some(rec) = bind_core(p,hi,lo) else { return false }
+    let .Some(r) = layout(rec.index,template_name(rec.template)) else { return false }
+    let t = Trip { player:ev.player_id,hi:hi,lo:lo,p:p,code:rec.code,dim:dim,age:0u32,layer:0i32,phase:0u8,leaving:false }
+    schedule(t,r.x,r.z,1u8)
+}
+pub fn on_item_action() -> bool needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
+    let ev = marrow.Core.event_context()
+    if ev.hand != 0u8 || !marrow.event_is_plain_item_use(ev) || ev.item_hash != content.id_hash("compactmachines","personal_shrinking_device") { return false }
+    if !device_held(ev.player_id) { return false }
+    let .Some(d) = current_pose(ev.player_id) else { return false }
+    if !compact_level(d.dim) { return false }
+    let .Some(rec) = room_at(d.pos) else { return false }
+    let .Some((hi,lo)) = marrow.WorldRead.player_uuid(ev.player_id) else { return false }
+    let .Some(v) = marrow.WorldRead.player_vitals(ev.player_id) else { return false }
+    if (v.flags & marrow.PLAYER_FLAG_SNEAKING) != 0u32 {
+        if !clear_pose(d) || !remember(point_header(hi,lo,rec.code,true),d) { return false }
+        confirm_spawn(ev.player_id)
+        return true
+    }
+    let .Some(back) = recall(point_header(hi,lo,rec.code,false)) else { return false }
+    let p = Casing { dim:back.dim,x:std.f64.floor(back.pos.x).to_i32(),y:std.f64.floor(back.pos.y).to_i32(),z:std.f64.floor(back.pos.z).to_i32() }
+    let t = Trip { player:ev.player_id,hi:hi,lo:lo,p:p,code:rec.code,dim:p.dim,age:0u32,layer:0i32,phase:0u8,leaving:true }
+    schedule(t,p.x,p.z,1u8)
+}
